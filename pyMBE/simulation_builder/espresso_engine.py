@@ -316,21 +316,12 @@ class EspressoSimulation(SimulationEngine):
         instance_map = id_map[label]
         charges = {}
         for instance_id, particle_ids in instance_map.items():
-            if dimensionless:
-                net_charge = 0.0
-            else:
-                net_charge = 0 * self.units.Quantity(1, "reduced_charge")
-            for pid in particle_ids:
-                q = self.espresso_system.part.by_id(pid).q
-                if not dimensionless:
-                    q *= self.units.Quantity(1, "reduced_charge")
-                net_charge += q
-            charges[instance_id] = net_charge
-        # Mean charge
-        if dimensionless:
-            mean_charge = float(np.mean(list(charges.values())))
-        else:
-            mean_charge = (np.mean([q.magnitude for q in charges.values()])* self.units.Quantity(1, "reduced_charge"))
+            charges[instance_id] = float(np.sum(self.espresso_system.part.by_ids(particle_ids).q, initial=0.))
+        mean_charge = float(np.mean(list(charges.values())))
+        if not dimensionless:
+            mean_charge *= self.units.Quantity(1, "reduced_charge")
+            for key in charges.keys():
+                charges[key] *= self.units.Quantity(1, "reduced_charge")
         return {"mean": mean_charge, "instances": charges}
     
     def change_volume_and_rescale_particles(self, d_new, dir="xyz"):
