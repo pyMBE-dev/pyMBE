@@ -510,7 +510,7 @@ class EspressoSimulation(SimulationEngine):
             raise TypeError("Invalid 'units' argument: Expected a pint.UnitRegistry object")
         valid_methods_list=['p3m', 'dh']
         if method not in valid_methods_list:
-            raise ValueError('Method not supported, supported methods are', valid_methods_list)
+            raise ValueError(f'Method not supported, supported methods are {valid_methods_list}')
         if c_salt is None and method == 'dh':
             raise ValueError('Please provide the added salt concentration c_salt to setup the Debye-Huckel potential')
         e = scipy.constants.e * units.C
@@ -524,7 +524,7 @@ class EspressoSimulation(SimulationEngine):
             elif c_salt.check('[length]**-3'):
                 KAPPA=1./np.sqrt(8*units.pi*BJERRUM_LENGTH*c_salt)
             else:
-                raise ValueError('Unknown units for c_salt, supported units for salt concentration are [mol / volume] or [particle / volume]', c_salt)
+                raise ValueError('Unknown units for c_salt, supported units for salt concentration are [mol / volume] or [particle / volume], got [{c_salt.units}]')
             
             logging.info(f"Debye kappa {KAPPA.to('nm')} = {KAPPA.to('reduced_length')}")
 
@@ -699,9 +699,9 @@ class EspressoSimulation(SimulationEngine):
         salt_cation_charge = cation_state.z
         salt_anion_charge = anion_state.z
         if salt_cation_charge <= 0:
-            raise ValueError('ERROR salt cation charge must be positive, charge ', salt_cation_charge)
+            raise ValueError(f'salt cation charge must be positive, got {salt_cation_charge=:+.2e}')
         if salt_anion_charge >= 0:
-            raise ValueError('ERROR salt anion charge must be negative, charge ', salt_anion_charge)
+            raise ValueError(f'salt anion charge must be negative, got {salt_anion_charge=:+.2e}')
         # Grand-canonical coupling to the reservoir
         RE.add_reaction(gamma = K_salt.magnitude,
                         reactant_types = [],
@@ -816,13 +816,13 @@ class EspressoSimulation(SimulationEngine):
         salt_cation_charge = cation_state.z
         salt_anion_charge = anion_state.z      
         if proton_charge <= 0:
-            raise ValueError('ERROR proton charge must be positive, charge ', proton_charge)
+            raise ValueError(f'proton charge must be positive, got {proton_charge=:+.2e}')
         if salt_cation_charge <= 0:
-            raise ValueError('ERROR salt cation charge must be positive, charge ', salt_cation_charge)
+            raise ValueError(f'salt cation charge must be positive, got {salt_cation_charge=:+.2e}')
         if hydroxide_charge >= 0:
-            raise ValueError('ERROR hydroxide charge must be negative, charge ', hydroxide_charge)
+            raise ValueError(f'hydroxide charge must be negative, got {hydroxide_charge=:+.2e}')
         if salt_anion_charge >= 0:
-            raise ValueError('ERROR salt anion charge must be negative, charge ', salt_anion_charge)
+            raise ValueError(f'salt anion charge must be negative, got {salt_anion_charge=:+.2e}')
         # Grand-canonical coupling to the reservoir
         # 0 = H+ + OH-
         RE.add_reaction(gamma = K_W.magnitude,
@@ -1105,9 +1105,9 @@ class EspressoSimulation(SimulationEngine):
         cation_charge = cation_state.z
         anion_charge = anion_state.z
         if cation_charge <= 0:
-            raise ValueError('ERROR cation charge must be positive, charge ', cation_charge)
+            raise ValueError(f'cation charge must be positive, got {cation_charge=:+.2e}')
         if anion_charge >= 0:
-            raise ValueError('ERROR anion charge must be negative, charge ', anion_charge)
+            raise ValueError(f'anion charge must be negative, got {anion_charge=:+.2e}')
         # Coupling to the reservoir: 0 = X+ + X-
         RE.add_reaction(gamma = K_XX.magnitude,
                         reactant_types = [],
@@ -1345,8 +1345,8 @@ class EspressoSimulation(SimulationEngine):
     
     def add_instances_to_engine(self):
         """
-            This method adds the set of particles instances and bond instances and angle instances
-            that are not present in the pymbe data base 
+        Adds the set of particles instances and bond instances and angle instances
+        that are not already present in the pymbe data base.
         """
         
         missing_particle_ids=self.db._find_instance_ids_by_attribute(pmb_type='particle', 
