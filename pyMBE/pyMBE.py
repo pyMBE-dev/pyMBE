@@ -16,7 +16,6 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
-import espressomd
 import re
 import json
 import pint
@@ -26,6 +25,7 @@ import scipy.constants
 import scipy.optimize
 import logging
 import importlib.resources
+import importlib.util
 
 # Database
 from pyMBE.storage.manager import Manager
@@ -49,7 +49,8 @@ from pyMBE.storage.instances.bond import BondInstance
 from pyMBE.storage.instances.angle import AngleInstance
 from pyMBE.storage.instances.hydrogel import HydrogelInstance
 
-from pyMBE.simulation_builder.espresso_engine import EspressoSimulation
+if importlib.util.find_spec("espressomd"):
+    from pyMBE.simulation_builder.espresso_engine import EspressoSimulation
 from pyMBE.simulation_builder.lammps_engine import LammpsSimulation 
 from pyMBE.simulation_builder.base_engine import DummyEngine
 from pyMBE.simulation_builder.engine_protocol import LammpsProtocol
@@ -2619,8 +2620,11 @@ class pymbe_library():
             simulation_engine (Any): object which contains the methods to setup molecular dynamics and montecarlo simulations
             box_l('list[float,float,float]'): list of floats with the dimensions of the box
         """
-
-        if isinstance(simulation_engine, espressomd.System):
+        ESPResSoProtocol = None
+        if importlib.util.find_spec("espressomd"):
+            import espressomd
+            ESPResSoProtocol = espressomd.System
+        if ESPResSoProtocol is not None and isinstance(simulation_engine, ESPResSoProtocol):
             self.simulation_engine=EspressoSimulation(box_l=simulation_engine.box_l,
                                                       db=self.db,
                                                       espresso_system=simulation_engine,

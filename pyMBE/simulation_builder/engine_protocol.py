@@ -33,3 +33,27 @@ class LammpsProtocol(Protocol):
         return
     def run_simulation(self): # pragma: no cover
         return
+
+def is_engine_available(simulation_engine, requirement=">=0"):
+    import packaging.specifiers
+    if simulation_engine == "ESPResSo":
+        import importlib.util
+        if importlib.util.find_spec("espressomd") is None:
+            return False
+        import espressomd.version
+        version = espressomd.version.friendly()
+        assert version not in ["4.0", "4.1", "4.2"]
+        return packaging.specifiers.SpecifierSet(requirement).contains(version)
+    if simulation_engine == "LAMMPS":
+        import subprocess
+        try:
+            help_text = subprocess.check_output(["lmp", "-h"])
+        except:
+            return False
+        first_line = help_text.lstrip().split(b"\n", 1)[0].decode()
+        assert "Large-scale Atomic/Molecular Massively Parallel Simulator" in first_line
+        import datetime
+        version = datetime.datetime.strptime(first_line.split(" - ")[1], '%d %b %Y').strftime('%Y%m%d')
+        assert int(version) >= 20210101
+        return packaging.specifiers.SpecifierSet(requirement).contains(version)
+    raise NotImplementedError(f'Engine "{simulation_engine}" is not supported')
