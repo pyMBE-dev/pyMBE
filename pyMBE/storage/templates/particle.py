@@ -20,6 +20,7 @@
 from typing import Literal, Optional 
 from ..base_type import PMBBaseModel
 from ..pint_quantity import PintQuantity
+from pydantic import FiniteFloat
 
 class ParticleStateTemplate(PMBBaseModel):
     """
@@ -32,7 +33,7 @@ class ParticleStateTemplate(PMBBaseModel):
         name ('str'): 
             Name of the particle state, e.g., "HA", "A-", "H+".
 
-        z ('int'): 
+        z ('float'):
             Charge of the particle in this state.
 
         es_type ('float'): 
@@ -41,8 +42,8 @@ class ParticleStateTemplate(PMBBaseModel):
     pmb_type: Literal["particle_state"] = "particle_state"
     particle_name: str
     name: str                      # e.g. "HA", "A-", "H+"
-    z: int
-    es_type: int                  # label in espresso
+    z: FiniteFloat                 # float('nan') and z=float('inf') are rejected
+    es_type: int                   # label in espresso
 
 class ParticleTemplate(PMBBaseModel):
     """

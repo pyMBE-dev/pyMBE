@@ -709,8 +709,13 @@ class pymbe_library():
             c_salt_calculated=N_ions/volume
         else:
             raise ValueError(f'Unknown units for c_salt, please provided it in [mol / volume] or [particle / volume], got [{c_salt.units}]')
-        N_cation = N_ions*abs(anion_charge)
-        N_anion = N_ions*abs(cation_charge)
+
+        for label, q in (("cation", cation_charge), ("anion", anion_charge)):
+            if not np.isclose(q, round(q), rtol=0, atol=1e-8):
+                raise ValueError(f"create_added_salt requires integer {label} charges, got {q}")
+        #
+        N_cation = N_ions * round(abs(anion_charge))
+        N_anion = N_ions * round(abs(cation_charge))
         self.create_particle(box_l=box_l, 
                              name=cation_name, 
                              number_of_particles=N_cation)
@@ -762,10 +767,10 @@ class pymbe_library():
                                          particle_id2=particle_id2)
         self.db._register_instance(instance=pmb_bond_instance)
 
-    def create_counterions(self, object_name, cation_name, anion_name, box_l):
+    def create_counterions(self, object_name, cation_name, anion_name, box_l, neutralize_net_charge=False):
         """
-        Creates particles of 'cation_name' and 'anion_name' in the system to counter the net charge of 'object_name'.
-        
+        Creates particles of 'cation_name' and 'anion_name' in 'espresso_system' to counter the net charge of 'object_name'.
+
         Args:
             object_name ('str'): 
                 'name' of a pyMBE object.
@@ -775,8 +780,17 @@ class pymbe_library():
 
             anion_name ('str'): 
                 'name' of a particle with a negative charge.
-            
-            box_l('list[float,float,float]'): list of floats with the dimensions of the box
+
+            box_l('list[float,float,float]'):
+                list of floats with the dimensions of the box
+
+            neutralize_net_charge ('bool', optional):
+                If False (default), counterions are created separately
+                for the positive and for the negative charges of the object.
+
+                If True, only the net charge of the object is neutralized,
+                e.g. no counterions are created for a neutral molecule with
+                partial charges, such as water.
 
         Returns: 
             ('dict'): 
@@ -808,18 +822,33 @@ class pymbe_library():
             object_state = self.db.get_template(pmb_type="particle_state",
                                                 name=object_tpl.initial_state)
             object_z = object_state.z
+            ## Gaurd
+            if not neutralize_net_charge and \
+               not np.isclose(object_z, round(object_z), rtol=0, atol=1e-8):
+                raise ValueError(f"Particle '{object_name}' has a fractional charge ({object_z}). "
+                                 "Use neutralize_net_charge=True to create counterions for objects with partial charges.")
+
             if object_z > 0:
                 object_charge['positive']+=1*(np.abs(object_z ))
             elif object_z < 0:
                 object_charge['negative']+=1*(np.abs(object_z ))
-        if object_charge['positive'] % abs(anion_charge) == 0:
-            counterion_number[anion_name]=int(object_charge['positive']/abs(anion_charge))
+
+        if neutralize_net_charge:
+            net_charge = object_charge['positive'] - object_charge['negative']
+            object_charge['positive'] = max(+net_charge, 0)
+            object_charge['negative'] = max(-net_charge, 0)
+
+        n_anions = object_charge['positive'] / abs(anion_charge)
+        n_cations = object_charge['negative'] / abs(cation_charge)
+        if np.isclose(n_anions, round(n_anions), rtol=0, atol=1e-8):
+            counterion_number[anion_name] = round(n_anions)
         else:
             raise ValueError('The number of positive charges in the pmb_object must be divisible by the charge of the anion')
-        if object_charge['negative'] % abs(cation_charge) == 0:
-            counterion_number[cation_name]=int(object_charge['negative']/cation_charge)
+        if np.isclose(n_cations, round(n_cations), rtol=0, atol=1e-8):
+            counterion_number[cation_name] = round(n_cations)
         else:
             raise ValueError('The number of negative charges in the pmb_object must be divisible by the charge of the cation')
+
         if counterion_number[cation_name] > 0: 
             self.create_particle(box_l=box_l, 
                                  name=cation_name, 
