@@ -20,10 +20,13 @@ import unittest as ut
 from unittest.mock import Mock
 from pyMBE import pymbe_library
 from pyMBE.simulation_builder.lammps_engine import LammpsSimulation
-import espressomd
+from pyMBE.simulation_builder.engine_protocol import is_engine_available
 
 box_l=[10]*3
-espresso_system=espressomd.System(box_l=box_l)
+espresso_system=None
+if is_engine_available("ESPResSo"):
+    import espressomd
+    espresso_system=espressomd.System(box_l=box_l)
 pmb=pymbe_library(seed=32)
 lammps_engine=LammpsSimulation()
 
@@ -37,6 +40,33 @@ class Test(ut.TestCase):
         """Checks that selecting ``None`` as the simulation engine is rejected."""
         with self.assertRaises(ValueError):
             pmb.set_simulation_engine(simulation_engine=None,box_l=box_l)
+
+    def test_is_engine_available_espresso(self):
+        import importlib.util
+        if importlib.util.find_spec("espressomd") is None:
+            self.assertFalse(is_engine_available("ESPResSo"))
+        else:
+            self.assertTrue(is_engine_available("ESPResSo"))
+            self.assertTrue(is_engine_available("ESPResSo", ">=5.0.0"))
+            self.assertFalse(is_engine_available("ESPResSo", "<5.0.0"))
+
+    def test_is_engine_available_lammps(self):
+        import subprocess
+        help_text = None
+        try:
+            help_text = subprocess.check_output(["lmp", "-h"])
+        except:
+            pass
+        if help_text is None:
+            self.assertFalse(is_engine_available("LAMMPS"))
+        else:
+            self.assertTrue(is_engine_available("LAMMPS"))
+            self.assertTrue(is_engine_available("LAMMPS", ">=20210101"))
+            self.assertFalse(is_engine_available("LAMMPS", "<20210101"))
+
+    def test_is_engine_available_unknown(self):
+        with self.assertRaisesRegex(NotImplementedError, 'Engine "Unknown" is not supported'):
+            is_engine_available("Unknown")
 
     def test_lammps_engine_initialization(self):
         """Checks that a LAMMPS engine stores its initialization parameters."""
@@ -105,6 +135,7 @@ class Test(ut.TestCase):
         self.assertIs(local_pmb.simulation_engine.lammps, fake_lammps)
         self.assertEqual(local_pmb.simulation_engine.box_l, box_l)
 
+    @ut.skipIf(not is_engine_available("ESPResSo"), "ESPResSo engine is unavailable")
     def test_espresso_engine_helpers_and_volume_validation(self):
         """Checks ESPResSo helper methods and volume-validation behavior."""
         local_pmb = pymbe_library(seed=32)
@@ -124,6 +155,7 @@ class Test(ut.TestCase):
         engine.espresso_system.change_volume_and_rescale_particles.assert_called_once_with(
             d_new=5, dir="xy")
 
+    @ut.skipIf(not is_engine_available("ESPResSo"), "ESPResSo engine is unavailable")
     def test_espresso_engine_update_particle_id_without_engine(self):
         """Checks that updating IDs without an attached engine raises an error."""
         local_pmb = pymbe_library(seed=32)
@@ -132,6 +164,7 @@ class Test(ut.TestCase):
         with self.assertRaises(ValueError):
             local_pmb.simulation_engine.update_particle_id(old_pid=1, new_pid=2)
 
+    @ut.skipIf(not is_engine_available("ESPResSo"), "ESPResSo engine is unavailable")
     def test_espresso_engine_update_particle_id(self):
         """Checks that particle IDs are propagated to both bond endpoints."""
         local_pmb = pymbe_library(seed=32)
@@ -148,6 +181,7 @@ class Test(ut.TestCase):
         self.assertEqual(calls[1].kwargs["instance_id"], 10)
         self.assertEqual(calls[2].kwargs["instance_id"], 11)
 
+    @ut.skipIf(not is_engine_available("ESPResSo"), "ESPResSo engine is unavailable")
     def test_espresso_engine_add_instances_id_collision(self):
         """Checks that colliding particle IDs are remapped before insertion."""
         local_pmb = pymbe_library(seed=32)
@@ -165,6 +199,7 @@ class Test(ut.TestCase):
         engine.update_particle_id.assert_called_once_with(old_pid=1, new_pid=3)
         engine._add_particle.assert_called_once_with(3)
 
+    @ut.skipIf(not is_engine_available("ESPResSo"), "ESPResSo engine is unavailable")
     def test_espresso_engine_no_particles_to_add(self):
         """Checks that adding an empty particle set raises a runtime error."""
         local_pmb = pymbe_library(seed=32)
