@@ -26,6 +26,7 @@ import scipy.optimize
 import logging
 import importlib.resources
 import importlib.util
+import math
 
 # Database
 from pyMBE.storage.manager import Manager
@@ -91,7 +92,7 @@ class pymbe_library():
 
         lattice_builder ('pyMBE.lib.lattice.LatticeBuilder'):
             Optional lattice builder object (initialized as ''None'').
-            
+
         root ('importlib.resources.abc.Traversable'):
             Root path to the pyMBE package resources.
     """
@@ -126,28 +127,29 @@ class pymbe_library():
         self.N_A=scipy.constants.N_A / self.units.mol
         self.kB=scipy.constants.k * self.units.J / self.units.K
         self.e=scipy.constants.e * self.units.C
-        self.set_reduced_units(unit_length=unit_length, 
+        self.set_reduced_units(unit_length=unit_length,
                                unit_charge=unit_charge,
-                               temperature=temperature, 
+                               temperature=temperature,
                                Kw=Kw)
-        
+
         self.db = Manager(units=self.units)
         self.simulation_engine = DummyEngine()
         self.lattice_builder = None
         self.root = importlib.resources.files(__package__)
+        self.charge_tolerance = 1e-8  # absolute tolerance for checking charge neutrality
 
     def _check_bond_inputs(self, bond_type, bond_parameters):
         """
         Checks that the input bond parameters are valid within the current pyMBE implementation.
 
         Args:
-            bond_type ('str'): 
+            bond_type ('str'):
                 label to identify the potential to model the bond.
-            
-            bond_parameters ('dict'): 
+
+            bond_parameters ('dict'):
                 parameters of the potential of the bond.
         """
-        valid_bond_types   = ["harmonic", "FENE"] 
+        valid_bond_types   = ["harmonic", "FENE"]
         if bond_type not in valid_bond_types:
             raise NotImplementedError(f"Bond type '{bond_type}' currently not implemented in pyMBE, accepted types are {valid_bond_types}")
         required_parameters = {"harmonic": ["r_0","k"],
@@ -673,7 +675,7 @@ class pymbe_library():
                 self.simulation_engine._update_particle_position(
                     particle_id=pid, position=centered_position)
 
-    def create_added_salt(self, box_l, cation_name, anion_name, c_salt):    
+    def create_added_salt(self, box_l, cation_name, anion_name, c_salt):
         """
         Creates a 'c_salt' concentration of 'cation_name' and 'anion_name' ions into the system.
 
@@ -681,10 +683,10 @@ class pymbe_library():
             cation_name('str'): 'name' of a particle with a positive charge.
             anion_name('str'): 'name' of a particle with a negative charge.
             c_salt('float'): Salt concentration.
-            
+
         Returns:
             c_salt_calculated('float'): Calculated salt concentration added to the system.
-        """ 
+        """
         cation_tpl = self.db.get_template(pmb_type="particle",
                                           name=cation_name)
         cation_state = self.db.get_template(pmb_type="particle_state",
@@ -710,17 +712,18 @@ class pymbe_library():
         else:
             raise ValueError(f'Unknown units for c_salt, please provided it in [mol / volume] or [particle / volume], got [{c_salt.units}]')
 
-        for label, q in (("cation", cation_charge), ("anion", anion_charge)):
-            if not np.isclose(q, round(q), rtol=0, atol=1e-8):
-                raise ValueError(f"create_added_salt requires integer {label} charges, got {q}")
-        #
-        N_cation = N_ions * round(abs(anion_charge))
-        N_anion = N_ions * round(abs(cation_charge))
-        self.create_particle(box_l=box_l, 
-                             name=cation_name, 
+        N_cation = round(N_ions*abs(anion_charge))
+        net_charge = N_cation*cation_charge
+        N_anion = round(-net_charge/anion_charge)
+        if abs(net_charge + N_anion*anion_charge) > self.charge_tolerance:
+            raise ValueError(f"Cannot create a charge-neutral salt of {N_ions} ion pairs "
+                             f"with {cation_charge=} and {anion_charge=}")
+
+        self.create_particle(box_l=box_l,
+                             name=cation_name,
                              number_of_particles=N_cation)
-        self.create_particle(box_l=box_l, 
-                             name=anion_name, 
+        self.create_particle(box_l=box_l,
+                             name=anion_name,
                              number_of_particles=N_anion)
         if c_salt_calculated.check('[substance] [length]**-3'):
             logging.info(f"added salt concentration of {c_salt_calculated.to('mol/L')} given by {N_cation} cations and {N_anion} anions")
@@ -769,16 +772,16 @@ class pymbe_library():
 
     def create_counterions(self, object_name, cation_name, anion_name, box_l, neutralize_net_charge=False):
         """
-        Creates particles of 'cation_name' and 'anion_name' in 'espresso_system' to counter the net charge of 'object_name'.
+        Creates particles of 'cation_name' and 'anion_name' in the system to counter the net charge of 'object_name'.
 
         Args:
-            object_name ('str'): 
+            object_name ('str'):
                 'name' of a pyMBE object.
 
-            cation_name ('str'): 
+            cation_name ('str'):
                 'name' of a particle with a positive charge.
 
-            anion_name ('str'): 
+            anion_name ('str'):
                 'name' of a particle with a negative charge.
 
             box_l('list[float,float,float]'):
@@ -789,16 +792,15 @@ class pymbe_library():
                 for the positive and for the negative charges of the object.
 
                 If True, only the net charge of the object is neutralized,
-                e.g. no counterions are created for a neutral molecule with
-                partial charges, such as water.
+                i.e. no counterions are created for a molecule with 0 net charge
 
-        Returns: 
-            ('dict'): 
+        Returns:
+            ('dict'):
                 {"name": number}
 
         Notes:
             This function currently does not support the creation of counterions for hydrogels.
-        """ 
+        """
         cation_tpl = self.db.get_template(pmb_type="particle",
                                           name=cation_name)
         cation_state = self.db.get_template(pmb_type="particle_state",
@@ -810,54 +812,51 @@ class pymbe_library():
                                             name=anion_tpl.initial_state)
         anion_charge = anion_state.z
         object_ids = self.get_particle_id_map(object_name=object_name)["all"]
-        counterion_number={}
-        object_charge={}
-        for name in ['positive', 'negative']:
-            object_charge[name]=0
+        counterion_number = {cation_name: 0, anion_name: 0}
+        object_charges=[]
+
         for id in object_ids:
-            object_name = self.db.get_instance(pmb_type="particle", 
+            object_name = self.db.get_instance(pmb_type="particle",
                                                instance_id=id).name
             object_tpl = self.db.get_template(pmb_type="particle",
                                               name=object_name)
             object_state = self.db.get_template(pmb_type="particle_state",
                                                 name=object_tpl.initial_state)
-            object_z = object_state.z
-            ## Gaurd
-            if not neutralize_net_charge and \
-               not np.isclose(object_z, round(object_z), rtol=0, atol=1e-8):
-                raise ValueError(f"Particle '{object_name}' has a fractional charge ({object_z}). "
-                                 "Use neutralize_net_charge=True to create counterions for objects with partial charges.")
-
-            if object_z > 0:
-                object_charge['positive']+=1*(np.abs(object_z ))
-            elif object_z < 0:
-                object_charge['negative']+=1*(np.abs(object_z ))
+            object_charges.append(object_state.z)
 
         if neutralize_net_charge:
-            net_charge = object_charge['positive'] - object_charge['negative']
-            object_charge['positive'] = max(+net_charge, 0)
-            object_charge['negative'] = max(-net_charge, 0)
-
-        n_anions = object_charge['positive'] / abs(anion_charge)
-        n_cations = object_charge['negative'] / abs(cation_charge)
-        if np.isclose(n_anions, round(n_anions), rtol=0, atol=1e-8):
-            counterion_number[anion_name] = round(n_anions)
+            charges_to_neutralize = [math.fsum(object_charges)]
         else:
-            raise ValueError('The number of positive charges in the pmb_object must be divisible by the charge of the anion')
-        if np.isclose(n_cations, round(n_cations), rtol=0, atol=1e-8):
-            counterion_number[cation_name] = round(n_cations)
-        else:
-            raise ValueError('The number of negative charges in the pmb_object must be divisible by the charge of the cation')
+            charges_to_neutralize = [math.fsum(z for z in object_charges if z > 0),
+                                     math.fsum(z for z in object_charges if z < 0)]
 
-        if counterion_number[cation_name] > 0: 
-            self.create_particle(box_l=box_l, 
-                                 name=cation_name, 
+        for net_charge in charges_to_neutralize:
+            if net_charge > 0:
+                ion_name, ion_charge = anion_name, anion_charge
+                error_message = 'The number of positive charges in the pmb_object '+ \
+                                'must be divisible by the charge of the anion.'
+            elif net_charge < 0:
+                ion_name, ion_charge = cation_name, cation_charge
+                error_message = 'The number of negative charges in the pmb_object '+ \
+                                'must be divisible by the charge of the cation.'
+            else:
+                continue
+            #
+            count = round(-net_charge/ion_charge)
+            if abs(net_charge + count * ion_charge) > self.charge_tolerance:
+                raise ValueError(error_message)
+            counterion_number[ion_name] += count
+        del object_charges ##
+
+        if counterion_number[cation_name] > 0:
+            self.create_particle(box_l=box_l,
+                                 name=cation_name,
                                  number_of_particles=counterion_number[cation_name])
         else:
             counterion_number[cation_name]=0
         if counterion_number[anion_name] > 0:
-            self.create_particle(box_l=box_l, 
-                                 name=anion_name, 
+            self.create_particle(box_l=box_l,
+                                 name=anion_name,
                                  number_of_particles=counterion_number[anion_name])
         else:
             counterion_number[anion_name] = 0
@@ -868,7 +867,7 @@ class pymbe_library():
 
 
     def create_hydrogel(self, name, box_l, use_default_bond=False, gen_angle=False):
-        """ 
+        """
         Creates a hydrogel in the system using a pyMBE hydrogel template given by 'name'.
 
         Args:
@@ -1788,7 +1787,7 @@ class pymbe_library():
             epsilon('pint.Quantity'): 
                 Epsilon parameter used to setup Lennard-Jones interactions for this particle tipe.
 
-            z('int', optional): 
+            z('float', optional):
                 Permanent charge number of this particle type. Defaults to 0.
 
             acidity('str', optional): 
@@ -1850,7 +1849,7 @@ class pymbe_library():
                 must contain:
                 - 'name' ('str'): Name of the particle state (e.g. '"H"', '"-"',
                 '"neutral"').
-                - 'z' ('int'): Charge number of the particle in this state.
+                - 'z' ('float'): Charge number of the particle in this state.
                 Example:
                 states = [{"name": "AH", "z": 0},     # protonated
                          {"name": "A-", "z": -1}]    # deprotonated

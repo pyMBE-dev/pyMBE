@@ -100,6 +100,8 @@ class Test(ut.TestCase):
         return self.pmb.create_counterions(object_name=molecule_name,
                                            cation_name="Na", anion_name="Cl",
                                            box_l=[10, 10, 10], **kwargs)
+    def count(self, particle_name):
+        return len(self.pmb.get_particle_id_map(object_name=particle_name)["all"])
 
     ## tests ----------------------------------------------
     def test_fractional_charge_is_stored(self):
@@ -147,20 +149,6 @@ class Test(ut.TestCase):
             pmb_new.load_database(folder=tmp)
         self.assertAlmostEqual(get_z(pmb_new, "OW"), Z_OW, places=12)
 
-    def test_added_salt_rejects_fractional_ions(self):
-        """
-        create_added_salt() only works
-        with integer-valued ion charges.
-        """
-        self.define("Na_frac", 0.5)
-        self.define("Cl", -1)
-        c_salt = 0.01 * self.pmb.units.mol / self.pmb.units.L
-        with self.assertRaises(ValueError):
-            self.pmb.create_added_salt(box_l=[10, 10, 10],
-                                       cation_name="Na_frac",
-                                       anion_name="Cl",
-                                       c_salt=c_salt)
-
     def test_counterions_neutral_water(self):
         """
         With neutralize_net_charge=True,
@@ -198,6 +186,33 @@ class Test(ut.TestCase):
         # net charge +2: only 2 anions
         self.assertEqual(
             self.counterions("polyampholyte", neutralize_net_charge=True), {"Na": 0, "Cl": 2})
+
+    def test_added_salt_fractional_ions(self):
+        """
+        create_added_salt() creates whole numbers of fractional ions
+        with zero total charge: 50 ion pairs of +0.5 and -1
+        give 50 cations and 25 anions.
+        """
+        self.define("Na_half", 0.5)
+        self.define("Cl", -1)
+        c_salt = 0.05 * self.pmb.units("reduced_length**-3")  # 50 ion pairs in a 10x10x10 box
+        self.pmb.create_added_salt(box_l=[10, 10, 10], cation_name="Na_half",
+                                   anion_name="Cl", c_salt=c_salt)
+        self.assertEqual(self.count("Na_half"), 50)
+        self.assertEqual(self.count("Cl"), 25)
+
+    def test_added_salt_no_neutral_combination_raises(self):
+        """
+        create_added_salt() raises an error if the ions cannot be
+        combined into a neutral salt: 5 ion pairs of +0.5 and -1
+        would need 2.5 anions.
+        """
+        self.define("Na_half", 0.5)
+        self.define("Cl", -1)
+        c_salt = 0.005 * self.pmb.units("reduced_length**-3")  # 5 ion pairs in a 10x10x10 box
+        with self.assertRaises(ValueError):
+            self.pmb.create_added_salt(box_l=[10, 10, 10], cation_name="Na_half",
+                                       anion_name="Cl", c_salt=c_salt)
 
     def test_counterions_half_charges_separate_signs(self):
         """
