@@ -39,9 +39,9 @@ class Test(ut.TestCase):
 
     def setUp(self):
         """
-            Generates a fresh pyMBE library before
-            every test, for this test the values of
-            sigma and epsilon are not importtant.
+        Generates a fresh pyMBE library before
+        every test, for this test the values of
+        sigma and epsilon are not importtant.
         """
         self.pmb = pyMBE.pymbe_library(seed=42)
         self.sigma = 1.0 * self.pmb.units.reduced_length
@@ -51,70 +51,11 @@ class Test(ut.TestCase):
         self.pmb.define_particle(name=name, z=z,
                         sigma=self.sigma, epsilon=self.epsilon)
 
-    def test_fractional_charge_is_stored(self):
-        """
-            A fractional charge is accepted
-            and stored without rounding.
-        """
-        self.define("OW", Z_OW)
-        self.define("HW", Z_HW)
-        self.assertAlmostEqual(get_z(self.pmb, "OW"), Z_OW, places=12)
-        self.assertAlmostEqual(get_z(self.pmb, "HW"), Z_HW, places=12)
-        # SPC/E water is neutral: O + 2 H = 0
-        net = get_z(self.pmb, "OW") + 2 * get_z(self.pmb, "HW")
-        self.assertTrue(np.isclose(net, 0.0, rtol=0, atol=1e-12))
-
-    def test_integer_charge_unchanged(self):
-        """
-            Integer charges keep their value,
-            so existing workflows are not affected.
-        """
-        self.define("Na", 1)
-        self.define("Cl", -1)
-        self.assertEqual(get_z(self.pmb, "Na"), 1)
-        self.assertEqual(get_z(self.pmb, "Cl"), -1)
-
-    def test_non_finite_charge_rejected(self):
-        """
-            NaN and infinite charges are
-            rejected by FiniteFloat.
-            Pydantic's action
-        """
-        for i, bad in enumerate([float("nan"), float("inf"), float("-inf")]):
-            with self.assertRaises(pydantic.ValidationError):
-                self.define(f"bad{i}", bad)
-
-    def test_database_round_trip(self):
-        """
-            Fractional charges survive
-            saving and loading the database.
-        """
-        self.define("OW", Z_OW)
-        with tempfile.TemporaryDirectory() as tmp:
-            self.pmb.save_database(folder=tmp)
-            pmb_new = pyMBE.pymbe_library(seed=42)
-            pmb_new.load_database(folder=tmp)
-        self.assertAlmostEqual(get_z(pmb_new, "OW"), Z_OW, places=12)
-
-    def test_added_salt_rejects_fractional_ions(self):
-        """
-            create_added_salt() only works
-            with integer-valued ion charges.
-        """
-        self.define("Na_frac", 0.5)
-        self.define("Cl", -1)
-        c_salt = 0.01 * self.pmb.units.mol / self.pmb.units.L
-        with self.assertRaises(ValueError):
-            self.pmb.create_added_salt(box_l=[10, 10, 10],
-                                       cation_name="Na_frac",
-                                       anion_name="Cl",
-                                       c_salt=c_salt)
-
     def define_molecules(self):
         """
-            Defines SPC/E water, (molecule)
-            a charged polyampholyte
-            monovalent counterions.
+        Defines SPC/E water, (molecule)
+        a charged polyampholyte
+        monovalent counterions.
         """
         self.define("OW", Z_OW)
         self.define("HW", Z_HW)
@@ -137,7 +78,19 @@ class Test(ut.TestCase):
         self.pmb.define_default_bond(bond_type="harmonic", bond_parameters={"r_0": r0, "k": k})
         ## pyMBE now knows water and polyampholyte entities
 
-    ## helper methods
+    def define_half_charged_molecule(self):
+        """
+        Defines a molecule with charges +0.5, +0.5, -0.5, -0.5
+        """
+        self.define_molecules()
+        self.define("Q+", 0.5)
+        self.define("Q-", -0.5)
+        self.pmb.define_residue(name="RQ",
+                                central_bead="Q+",
+                                side_chains=["Q+", "Q-", "Q-"])
+        self.pmb.define_molecule(name="half_charged", residue_list=["RQ"])
+
+    ## helper methods -------------------------------------
     def create(self, molecule_name, number_of_molecules=2):
         return self.pmb.create_molecule(name=molecule_name,
                                  number_of_molecules=number_of_molecules,
@@ -148,11 +101,70 @@ class Test(ut.TestCase):
                                            cation_name="Na", anion_name="Cl",
                                            box_l=[10, 10, 10], **kwargs)
 
-    ## tests
+    ## tests ----------------------------------------------
+    def test_fractional_charge_is_stored(self):
+        """
+        A fractional charge is accepted
+        and stored without rounding.
+        """
+        self.define("OW", Z_OW)
+        self.define("HW", Z_HW)
+        self.assertAlmostEqual(get_z(self.pmb, "OW"), Z_OW, places=12)
+        self.assertAlmostEqual(get_z(self.pmb, "HW"), Z_HW, places=12)
+        # SPC/E water is neutral: O + 2 H = 0
+        net = get_z(self.pmb, "OW") + 2 * get_z(self.pmb, "HW")
+        self.assertTrue(np.isclose(net, 0.0, rtol=0, atol=1e-12))
+
+    def test_integer_charge_unchanged(self):
+        """
+        Integer charges keep their value,
+        so existing workflows are not affected.
+        """
+        self.define("Na", 1)
+        self.define("Cl", -1)
+        self.assertEqual(get_z(self.pmb, "Na"), 1)
+        self.assertEqual(get_z(self.pmb, "Cl"), -1)
+
+    def test_non_finite_charge_rejected(self):
+        """
+        NaN and infinite charges are
+        rejected by FiniteFloat.
+        Pydantic's action
+        """
+        for i, bad in enumerate([float("nan"), float("inf"), float("-inf")]):
+            with self.assertRaises(pydantic.ValidationError):
+                self.define(f"bad{i}", bad)
+
+    def test_database_round_trip(self):
+        """
+        Fractional charges survive
+        saving and loading the database.
+        """
+        self.define("OW", Z_OW)
+        with tempfile.TemporaryDirectory() as tmp:
+            self.pmb.save_database(folder=tmp)
+            pmb_new = pyMBE.pymbe_library(seed=42)
+            pmb_new.load_database(folder=tmp)
+        self.assertAlmostEqual(get_z(pmb_new, "OW"), Z_OW, places=12)
+
+    def test_added_salt_rejects_fractional_ions(self):
+        """
+        create_added_salt() only works
+        with integer-valued ion charges.
+        """
+        self.define("Na_frac", 0.5)
+        self.define("Cl", -1)
+        c_salt = 0.01 * self.pmb.units.mol / self.pmb.units.L
+        with self.assertRaises(ValueError):
+            self.pmb.create_added_salt(box_l=[10, 10, 10],
+                                       cation_name="Na_frac",
+                                       anion_name="Cl",
+                                       c_salt=c_salt)
+
     def test_counterions_neutral_water(self):
         """
-            With neutralize_net_charge=True,
-            neutral water (molecule) with partial charges gets no counterions.
+        With neutralize_net_charge=True,
+        neutral water (molecule) with partial charges gets no counterions.
         """
         self.define_molecules()
         self.create("water", number_of_molecules=3)
@@ -162,8 +174,8 @@ class Test(ut.TestCase):
 
     def test_counterions_partial_charges_default_raises(self):
         """
-            By default, partial charges that are
-            not a multiple of the counterion charge raise an error.
+        By default, partial charges that are
+        not a multiple of the counterion charge raise an error.
         """
         self.define_molecules()
         self.create("water", number_of_molecules=3)
@@ -172,8 +184,8 @@ class Test(ut.TestCase):
 
     def test_counterions_integer_behavior_unchanged(self):
         """
-            Default mode keeps the previous behavior; backward compatibility,
-            net-charge mode only neutralizes the net charge.
+        Default mode keeps the previous behavior; backward compatibility,
+        net-charge mode only neutralizes the net charge.
         """
         self.define_molecules()
         # 2 molecules x (3 positive, 2 negative): +6 and -4 => net_cahrge +2
@@ -186,6 +198,24 @@ class Test(ut.TestCase):
         # net charge +2: only 2 anions
         self.assertEqual(
             self.counterions("polyampholyte", neutralize_net_charge=True), {"Na": 0, "Cl": 2})
+
+    def test_counterions_half_charges_separate_signs(self):
+        """
+        By default, fractional charges whose positive and negative sums are
+        whole numbers get counterions: +0.5+0.5 -> 1 anion, -0.5-0.5 -> 1 cation.
+        """
+        self.define_half_charged_molecule()
+        self.create("half_charged", number_of_molecules=1)
+        self.assertEqual(self.counterions("half_charged"), {"Na": 1, "Cl": 1})
+
+    def test_counterions_half_charges_net_charge(self):
+        """
+        With neutralize_net_charge=True, the same molecule
+        (net charge 0) gets no counterions.
+        """
+        self.define_half_charged_molecule()
+        self.create("half_charged", number_of_molecules=1)
+        self.assertEqual(self.counterions("half_charged", neutralize_net_charge=True), {"Na": 0, "Cl": 0})
 
 if __name__ == "__main__":
     ut.main()
