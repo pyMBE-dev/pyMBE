@@ -302,18 +302,16 @@ class EspressoSimulation(SimulationEngine):
 
         Args:
             dihedral_type ('str'): Type of dihedral potential ("periodic").
-            dihedral_terms ('list[dict]'): List of term dictionaries (k, phi_s, mult).
+            dihedral_terms ('list[dict]'): List of term dictionaries (k, phi_0, mult).
 
         Returns:
             ('list[espressomd.interactions.BondedInteraction]'): The ESPResSo dihedral interaction objects.
 
         Notes:
-            pyMBE stores dihedrals in the IUPAC/GROMACS convention, ``V = k*[1 + cos(n*phi - phi_s)]``
-            with phi = 0 at the cis conformation. ESPResSo implements ``V = k*[1 - cos(n*phi_E - phase)]``
-            and, for a bond stored on the second particle of the quadruplet, its angle ``phi_E`` has the
-            opposite sign to the IUPAC angle. The conversion applied here is therefore
-            ``phase = -(phi_s + pi)``: the ``pi`` turns ``1 + cos`` into ``1 - cos`` and the minus
-            sign compensates the sign of ``phi_E``.
+            pyMBE stores dihedrals in the IUPAC/GROMACS convention, ``V = k*[1 + cos(n*phi - phi_0)]``
+            with phi = 0 at the cis conformation. ESPResSo implements ``V = k*[1 - cos(n*phi - phase)]``
+            with the same sign convention for phi, so the only conversion needed is
+            ``phase = phi_0 + pi``, because ``1 + cos(x) = 1 - cos(x - pi)``.
         """
         from espressomd import interactions
 
@@ -321,14 +319,11 @@ class EspressoSimulation(SimulationEngine):
             dihedral_insts = []
             for term in dihedral_terms:
                 k = term["k"].m_as("reduced_energy")
-                phi_s = float(term["phi_s"].magnitude)
+                phi_0 = float(term["phi_0"].magnitude)
                 mult = int(round(float(term["mult"].magnitude)))
-                # pyMBE uses the GROMACS proper dihedral (type 1), V = k[1 + cos(n*phi - phi_s)],
-                # with the IUPAC angle phi (cis = 0). ESPResSo implements V = k[1 - cos(n*phi_E - phase)]:
-                #  - 1 + cos(x) = 1 - cos(x - pi), so the phase is shifted by pi: phi_0 = phi_s + pi
-                #  - with the bond stored on the second particle (see _add_dihedral), ESPResSo's angle
-                #    phi_E has the opposite sign to the IUPAC angle, so phase = -phi_0
-                dihedral_insts.append(interactions.Dihedral(bend=k, mult=mult, phase=-(phi_s + np.pi)))
+                # GROMACS: V = k[1 + cos(n*phi - phi_0)]; ESPResSo: V = k[1 - cos(n*phi - phase)].
+                # Since 1 + cos(x) = 1 - cos(x - pi), phase = phi_0 + pi.
+                dihedral_insts.append(interactions.Dihedral(bend=k, mult=mult, phase=phi_0 + np.pi))
             return dihedral_insts
         if dihedral_type == "tabulated":
             raise NotImplementedError("tabulated dihedrals not yet supported")
@@ -1420,24 +1415,20 @@ class EspressoSimulation(SimulationEngine):
                                  attribute='particle_id',
                                  value=new_pid)
     
-        particle_id1_instances_ids=self.db._find_instance_ids_by_attribute(pmb_type='bond', 
-                                                                           attribute='particle_id1', 
-                                                                           value=old_pid)
-        for bond_id in particle_id1_instances_ids:
-            self.db._update_instance(instance_id=bond_id,
-                                     pmb_type='bond',
-                                     attribute='particle_id1',
-                                     value=new_pid)
-        particle_id2_instances_ids=self.db._find_instance_ids_by_attribute(pmb_type='bond', 
-                                                                attribute='particle_id2', 
-                                                                value=old_pid)
-        for bond_id in particle_id2_instances_ids:
-            self.db._update_instance(instance_id=bond_id,
-                                     pmb_type='bond',
-                                     attribute='particle_id2',
-                                     value=new_pid)
+        # Remap the particle ids stored in every bonded instance type
+        n_particles = {"bond": 2, "angle": 3, "dihedral": 4}
+        for pmb_type, n in n_particles.items():
+            for slot in range(1, n + 1):
+                attribute = f"particle_id{slot}"
+                instance_ids = self.db._find_instance_ids_by_attribute(pmb_type=pmb_type,
+                                                                       attribute=attribute,
+                                                                       value=old_pid)
+                for instance_id in instance_ids:
+                    self.db._update_instance(instance_id=instance_id,
+                                             pmb_type=pmb_type,
+                                             attribute=attribute,
+                                             value=new_pid)
 
-    
     def add_instances_to_engine(self):
         """
             This method adds the set of particles instances, bond instances, angle instances

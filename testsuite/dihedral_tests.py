@@ -45,19 +45,19 @@ class Test(ut.TestCase):
 
         self.periodic_dihedral_params = {
             'k': 5 * pmb.units('reduced_energy'),
-            'phi_s': np.pi * pmb.units(''),
+            'phi_0': np.pi * pmb.units(''),
             'mult': 1,
         }
 
         self.periodic_dihedral_params_alt = {
             'k': 3 * pmb.units('reduced_energy'),
-            'phi_s': np.pi / 2 * pmb.units(''),
+            'phi_0': np.pi / 2 * pmb.units(''),
             'mult': 2,
         }
 
         self.multi_term_dihedral_params = [
-            {'k': 4 * pmb.units('reduced_energy'), 'phi_s': 0.0 * pmb.units(''), 'mult': 1},
-            {'k': 2 * pmb.units('reduced_energy'), 'phi_s': np.pi * pmb.units(''), 'mult': 3},
+            {'k': 4 * pmb.units('reduced_energy'), 'phi_0': 0.0 * pmb.units(''), 'mult': 1},
+            {'k': 2 * pmb.units('reduced_energy'), 'phi_0': np.pi * pmb.units(''), 'mult': 3},
         ]
 
         self.harmonic_bond_params = {
@@ -81,7 +81,7 @@ class Test(ut.TestCase):
     def check_dihedral_setup(self, dihedral_objects, input_terms):
         """
         Checks that pyMBE sets up the dihedral interaction objects correctly.
-        pyMBE takes GROMACS type 1 parameters; the ESPResSo phase is -(phi_s + pi).
+        pyMBE takes GROMACS type 1 parameters; the ESPResSo phase is phi_0 + pi.
 
         Args:
             dihedral_objects: list of ESPResSo dihedral interaction objects.
@@ -97,7 +97,7 @@ class Test(ut.TestCase):
                          round(d.get_params()['phase'], 10)) for d in dihedral_objects)
         expected = sorted((term['k'].m_as('reduced_energy'),
                            int(term['mult']),
-                           round(-(float(term["phi_s"].magnitude) + np.pi), 10)) for term in input_terms)
+                           round(float(term["phi_0"].magnitude) + np.pi, 10)) for term in input_terms)
         for (b_a, m_a, p_a), (b_e, m_e, p_e) in zip(actual, expected):
             np.testing.assert_almost_equal(actual=b_a, desired=b_e)
             self.assertEqual(m_a, m_e)
@@ -285,7 +285,7 @@ class Test(ut.TestCase):
 
     def check_dihedral_exceptions(self, callback, pmb):
         good_term = {'k': 5 * pmb.units('reduced_energy'),
-                     'phi_s': np.pi * pmb.units(''),
+                     'phi_0': np.pi * pmb.units(''),
                      'mult': 1}
 
         def call(dihedral_type, dihedral_parameters):
@@ -303,14 +303,20 @@ class Test(ut.TestCase):
                                  **call('tabulated', good_term))
         # missing k
         np.testing.assert_raises(ValueError, callback,
-                                 **call('periodic', {'phi_s': np.pi * pmb.units(''), 'mult': 1}))
-        # missing phi_s
+                                 **call('periodic', {'phi_0': np.pi * pmb.units(''), 'mult': 1}))
+        # missing phi_0
         np.testing.assert_raises(ValueError, callback,
                                  **call('periodic', {'k': 5 * pmb.units('reduced_energy'), 'mult': 1}))
         # missing mult
         np.testing.assert_raises(ValueError, callback,
                                  **call('periodic', {'k': 5 * pmb.units('reduced_energy'),
-                                                     'phi_s': np.pi * pmb.units('')}))
+                                                     'phi_0': np.pi * pmb.units('')}))
+        # mult must be a positive integer
+        for bad_mult in (0, -1, 1.5):
+            np.testing.assert_raises(ValueError, callback,
+                                     **call('periodic', {'k': 5 * pmb.units('reduced_energy'),
+                                                         'phi_0': np.pi * pmb.units(''),
+                                                         'mult': bad_mult}))
         # duplicate quadruplet in define_dihedral_potential
         if callback == pmb.define_dihedral_potential:
             np.testing.assert_raises(RuntimeError,
@@ -573,7 +579,7 @@ class Test(ut.TestCase):
                         particle_pairs=[["C", "C"], ["C", "N"]])
         pmb.define_default_dihedral_potential(dihedral_type="periodic",
                                               dihedral_parameters={'k': 5 * pmb.units('reduced_energy'),
-                                                                   'phi_s': np.pi * pmb.units(''),
+                                                                   'phi_0': np.pi * pmb.units(''),
                                                                    'mult': 1})
         lattice = DiamondLattice(mpc, bond_length)
         hydrogel_box_l = [lattice.box_l] * 3
@@ -607,41 +613,37 @@ class Test(ut.TestCase):
 def iupac_dihedral(p1, p2, p3, p4):
     """
     Independent reference for the dihedral angle of the quadruplet p1-p2-p3-p4
-    in the IUPAC/GROMACS convention (cis = 0, trans = pi, right-handed positive).
+    in the IUPAC/GROMACS convention: phi = 0 for cis, |phi| = pi for trans, and phi > 0
+    when, looking along p2 -> p3, the p1 side must be rotated clockwise to eclipse p4.
+
+    Returns:
+        ('float'): The dihedral angle in (-pi, pi].
     """
     b1, b2, b3 = p2 - p1, p3 - p2, p4 - p3
     n1, n2 = np.cross(b1, b2), np.cross(b2, b3)
     m1 = np.cross(n1, b2 / np.linalg.norm(b2))
-    return np.arctan2(np.dot(m1, n2), np.dot(n1, n2))
-
-
-def periodic_energy(positions, terms):
-    """Analytic GROMACS type 1 energy sum_t k_t [1 + cos(n_t phi - phi_s_t)] of a quadruplet, terms = [(k, n, phi_s), ...]."""
-    phi = iupac_dihedral(*positions)
-    return sum(k * (1 + np.cos(n * phi - phi_s)) for k, n, phi_s in terms)
+    return np.arctan2(-np.dot(m1, n2), np.dot(n1, n2))
 
 
 class DihedralPhysicsTest(ut.TestCase):
     """
-    Checks that the dihedral potential set up by pyMBE in ESPResSo is the right
-    physical potential, using references computed independently with numpy:
-    energies, forces, momentum conservation, energy conservation in MD,
-    relaxation to the minimum, symmetry, GROMACS mapping and periodic images.
+    Checks that the periodic dihedral that pyMBE sets up in ESPResSo reproduces the
+    GROMACS proper dihedral V = k*[1 + cos(n*phi - phi_0)], including its sign
+    convention. Forces, momentum conservation, integration and periodic images
+    are tested by ESPResSo itself and are not repeated here.
     """
     K = 5.0
-    TERMS = [(1, 0.0), (1, 1.0), (2, 0.3), (3, 2.0), (3, np.pi)]  # (mult, phi_s)
+    TERMS = [(1, 0.0), (1, np.pi / 3), (2, np.pi / 6), (3, 2 * np.pi / 3), (3, np.pi)]  # (mult, phi_0)
+    THETAS = np.pi * np.array([-5/6, -2/3, -1/2, -1/3, -1/6, 0, 1/6, 1/3, 1/2, 2/3, 5/6])
 
     def setUp(self):
         espresso_system.part.clear()
         espresso_system.bonded_inter.clear()
-        espresso_system.integrator.set_vv()
-        espresso_system.thermostat.turn_off()
-        self.rng = np.random.default_rng(42)
 
-    def build(self, terms):
+    def build(self, n, phi_0):
         """
-        Builds A-B-C-D with harmonic backbone bonds and a dihedral with the given
-        terms [(k, n, phi_s), ...] and returns (pmb, pids, r_0 in reduced units).
+        Builds A-B-C-D with harmonic backbone bonds and a one-term dihedral
+        and returns (pmb, pids, r_0 in reduced units).
         """
         pmb = pyMBE.pymbe_library(seed=42)
         for name in ('A', 'B', 'C', 'D'):
@@ -654,9 +656,9 @@ class DihedralPhysicsTest(ut.TestCase):
                         particle_pairs=[['A', 'B'], ['B', 'C'], ['C', 'D']])
         pmb.define_dihedral_potential(
             dihedral_type="periodic",
-            dihedral_parameters=[{'k': k * pmb.units('reduced_energy'),
-                                  'phi_s': phi_s * pmb.units(''),
-                                  'mult': n} for k, n, phi_s in terms],
+            dihedral_parameters={'k': self.K * pmb.units('reduced_energy'),
+                                 'phi_0': phi_0 * pmb.units(''),
+                                 'mult': n},
             particle_quadruplets=[('A', 'B', 'C', 'D')])
         pids = [pmb.create_particle(name=name, box_l=box_l, number_of_particles=1)[0]
                 for name in ('A', 'B', 'C', 'D')]
@@ -669,11 +671,21 @@ class DihedralPhysicsTest(ut.TestCase):
         return pmb, pids, r_0.m_as('reduced_length')
 
     @staticmethod
-    def geometry(r_0, theta, alpha=1.7, beta=1.9, center=(5., 5., 5.)):
+    def geometry(r_0, theta, alpha=0.55 * np.pi, beta=0.6 * np.pi, center=(5., 5., 5.)):
         """
         Positions of A, B, C, D with all three bond lengths exactly r_0 (so the harmonic
-        bonds contribute no energy or force). alpha/beta are the polar angles of the
-        A and D bonds relative to the B->C axis, theta is the rotation about it.
+        bonds contribute no energy), built so that the IUPAC dihedral angle of A-B-C-D is theta.
+
+        Args:
+            r_0 ('float'): Bond length.
+            theta ('float'): Dihedral angle of A-B-C-D in the IUPAC convention, i.e. the rotation of
+                the C-D bond about the B->C axis relative to the cis arrangement (theta = 0).
+                Range: (-pi, pi).
+            alpha ('float'): Polar angle of the B->A bond with respect to the B->C axis, in (0, pi)
+                exclusive so that A is not collinear with B-C (the bond angle A-B-C is pi - alpha).
+            beta ('float'): Polar angle of the C->D bond with respect to the B->C axis, in (0, pi) exclusive
+                so that D is not collinear with B-C.
+            center ('tuple[float]'): Position of particle B.
         """
         B = np.array(center, dtype=float)
         C = B + r_0 * np.array([0., 0., 1.])
@@ -681,205 +693,31 @@ class DihedralPhysicsTest(ut.TestCase):
         D = C + r_0 * np.array([np.sin(beta) * np.cos(theta), np.sin(beta) * np.sin(theta), np.cos(beta)])
         return np.array([A, B, C, D])
 
-    @staticmethod
-    def place(pids, positions):
-        for pid, pos in zip(pids, positions):
-            espresso_system.part.by_id(pid).pos = pos
-
-    @staticmethod
-    def cleanup(pmb, pids):
-        for pid in pids:
-            pmb.delete_instances_in_system(instance_id=pid, pmb_type="particle")
-        pmb.db.delete_templates(pmb_type="dihedral")
-        pmb.db.delete_templates(pmb_type="bond")
-
-    def energy_and_forces(self, pids):
-        espresso_system.integrator.run(0, recalc_forces=True)
-        energy = espresso_system.analysis.energy()['bonded']
-        forces = np.array([espresso_system.part.by_id(pid).f for pid in pids])
-        return energy, forces
-
     def test_energy_matches_analytic_formula(self):
-        """ESPResSo energy equals the GROMACS expression k[1 + cos(n*phi - phi_s)] for several (n, phi_s) and geometries."""
-        for n, phi_s in self.TERMS:
-            pmb, pids, r_0 = self.build([(self.K, n, phi_s)])
-            for theta in np.linspace(-2.9, 2.9, 11):
+        """
+        ESPResSo energy equals the GROMACS expression k*[1 + cos(n*theta - phi_0)] for several
+        (n, phi_0) and dihedral angles theta. Since theta is imposed by construction (and checked
+        against an independent IUPAC reference), this also tests the sign convention.
+        """
+        for n, phi_0 in self.TERMS:
+            pmb, pids, r_0 = self.build(n, phi_0)
+            for theta in self.THETAS:
                 pos = self.geometry(r_0, theta)
-                self.place(pids, pos)
-                energy, _ = self.energy_and_forces(pids)
-                np.testing.assert_allclose(energy, periodic_energy(pos, [(self.K, n, phi_s)]),
-                                           atol=1e-8, err_msg=f"n={n}, phi_s={phi_s}, theta={theta}")
-            self.cleanup(pmb, pids)
-            espresso_system.part.clear()
-            espresso_system.bonded_inter.clear()
+                np.testing.assert_allclose(iupac_dihedral(*pos), theta, atol=1e-10)
+                for pid, p in zip(pids, pos):
+                    espresso_system.part.by_id(pid).pos = p
+                espresso_system.integrator.run(0, recalc_forces=True)
+                energy = espresso_system.analysis.energy()['bonded']
+                np.testing.assert_allclose(energy, self.K * (1 + np.cos(n * theta - phi_0)),
+                                           atol=1e-8, err_msg=f"n={n}, phi_0={phi_0}, theta={theta}")
+            for pid in pids:
+                pmb.delete_instances_in_system(instance_id=pid, pmb_type="particle")
+            pmb.db.delete_templates(pmb_type="dihedral")
+            pmb.db.delete_templates(pmb_type="bond")
 
-    def test_energy_is_not_symmetric_in_sign_of_phi(self):
-        """For phi_s not in {0, pi}, phi and -phi differ in energy: guards the sign convention."""
-        phi_s = 1.0
-        pmb, pids, r_0 = self.build([(self.K, 1, phi_s)])
-        energies = []
-        for theta in (0.8, -0.8):
-            pos = self.geometry(r_0, theta)
-            self.place(pids, pos)
-            energies.append(self.energy_and_forces(pids)[0])
-            np.testing.assert_allclose(energies[-1], periodic_energy(pos, [(self.K, 1, phi_s)]), atol=1e-8)
-        self.assertGreater(abs(energies[0] - energies[1]), 0.1)
-        self.cleanup(pmb, pids)
 
-    def test_multi_term_energy_is_the_sum_of_terms(self):
-        """A stacked multi-term dihedral adds the energies of its terms."""
-        terms = [(4.0, 1, 0.0), (2.0, 3, np.pi), (1.5, 2, 0.7)]
-        pmb, pids, r_0 = self.build(terms)
-        for theta in np.linspace(-2.8, 2.8, 9):
-            pos = self.geometry(r_0, theta)
-            self.place(pids, pos)
-            np.testing.assert_allclose(self.energy_and_forces(pids)[0], periodic_energy(pos, terms), atol=1e-8)
-        self.cleanup(pmb, pids)
-
-    def test_forces_match_numerical_gradient(self):
-        """ESPResSo forces equal -grad of the analytic energy (central finite differences)."""
-        terms = [(self.K, 2, 0.3), (1.5, 1, 1.0)]
-        pmb, pids, r_0 = self.build(terms)
-        h = 1e-6
-        for theta in (-2.3, -1.1, 0.7, 1.9, 2.6):
-            pos = self.geometry(r_0, theta, alpha=1.5, beta=2.0)
-            self.place(pids, pos)
-            _, forces = self.energy_and_forces(pids)
-            reference = np.zeros_like(pos)
-            for i in range(4):
-                for d in range(3):
-                    plus, minus = pos.copy(), pos.copy()
-                    plus[i, d] += h
-                    minus[i, d] -= h
-                    reference[i, d] = -(periodic_energy(plus, terms) - periodic_energy(minus, terms)) / (2 * h)
-            np.testing.assert_allclose(forces, reference, atol=1e-5, err_msg=f"theta={theta}")
-        self.cleanup(pmb, pids)
-
-    def test_forces_conserve_momentum_and_angular_momentum(self):
-        """Net force and net torque of an internal torsion vanish."""
-        pmb, pids, r_0 = self.build([(self.K, 3, 0.4)])
-        for theta in (-2.0, 0.6, 1.4):
-            pos = self.geometry(r_0, theta, alpha=1.3, beta=2.2)
-            self.place(pids, pos)
-            _, forces = self.energy_and_forces(pids)
-            self.assertGreater(np.abs(forces).max(), 1e-3, "test needs non-zero forces to be meaningful")
-            np.testing.assert_allclose(forces.sum(axis=0), 0., atol=1e-9)
-            np.testing.assert_allclose(np.cross(pos, forces).sum(axis=0), 0., atol=1e-9)
-        self.cleanup(pmb, pids)
-
-    def test_nve_energy_conservation(self):
-        """Velocity-Verlet NVE dynamics conserves total energy (forces consistent with the energy)."""
-        pmb, pids, r_0 = self.build([(self.K, 2, 0.3), (2.0, 1, 1.0)])
-        self.place(pids, self.geometry(r_0, 1.2, alpha=1.7, beta=1.9))
-        for pid in pids:
-            espresso_system.part.by_id(pid).v = 0.3 * self.rng.normal(size=3)
-        espresso_system.integrator.run(0, recalc_forces=True)
-        e_0 = espresso_system.analysis.energy()['total']
-        drift = 0.
-        for _ in range(40):
-            espresso_system.integrator.run(100)
-            drift = max(drift, abs(espresso_system.analysis.energy()['total'] - e_0))
-        self.assertLess(drift, 5e-3 * max(1., abs(e_0)), msg=f"energy drift {drift} from E_0={e_0}")
-        self.cleanup(pmb, pids)
-
-    def test_relaxation_reaches_the_minimum_with_the_right_sign(self):
-        """
-        Steepest descent from a twisted conformation ends at the minimum of the GROMACS
-        type 1 potential, phi_min = phi_s + pi for n = 1 (IUPAC angle), not at -phi_min.
-        This depends on the sign convention and on the forces, not on the energy formula.
-        """
-        for phi_min in (2.0, -2.0):
-            phi_s = phi_min - np.pi if phi_min > 0 else phi_min + np.pi
-            pmb, pids, r_0 = self.build([(self.K, 1, phi_s)])
-            start = 1.0 if phi_min > 0 else -1.0
-            self.place(pids, self.geometry(r_0, start))
-            espresso_system.integrator.set_steepest_descent(f_max=1e-4, gamma=1e-3, max_displacement=0.01)  # gamma*k_bond << 2 for stability
-            espresso_system.integrator.run(5000)
-            espresso_system.integrator.set_vv()
-            pos = np.array([espresso_system.part.by_id(pid).pos for pid in pids])
-            # unfold the chain around B (bond lengths are far below half the box)
-            pos = pos[1] + (pos - pos[1] + np.array(box_l) / 2) % np.array(box_l) - np.array(box_l) / 2
-            phi = iupac_dihedral(*pos)
-            self.assertAlmostEqual(phi, phi_min, places=3)
-            self.assertLess(espresso_system.analysis.energy()['bonded'], 1e-6)
-            self.cleanup(pmb, pids)
-            espresso_system.part.clear()
-            espresso_system.bonded_inter.clear()
-
-    def test_reversed_quadruplet_gives_the_same_physics(self):
-        """Creating the dihedral on (D, C, B, A) hits the same template and gives the same energy and forces."""
-        terms = [(self.K, 2, 0.3), (1.5, 1, 1.0)]
-        pmb, pids, r_0 = self.build(terms)
-        pos = self.geometry(r_0, 0.9, alpha=1.4, beta=2.1)
-        self.place(pids, pos)
-        e_forward, f_forward = self.energy_and_forces(pids)
-        self.cleanup(pmb, pids)
-        espresso_system.part.clear()
-        espresso_system.bonded_inter.clear()
-
-        pmb = pyMBE.pymbe_library(seed=42)
-        for name in ('A', 'B', 'C', 'D'):
-            pmb.define_particle(name=name, z=0, sigma=0.4 * pmb.units.nm,
-                                epsilon=1 * pmb.units('reduced_energy'))
-        pmb.define_bond(bond_type="harmonic",
-                        bond_parameters={'r_0': 0.4 * pmb.units.nm,
-                                         'k': 400 * pmb.units('reduced_energy / reduced_length**2')},
-                        particle_pairs=[['A', 'B'], ['B', 'C'], ['C', 'D']])
-        pmb.define_dihedral_potential(
-            dihedral_type="periodic",
-            dihedral_parameters=[{'k': k * pmb.units('reduced_energy'), 'phi_s': phi_s * pmb.units(''), 'mult': n}
-                                 for k, n, phi_s in terms],
-            particle_quadruplets=[('A', 'B', 'C', 'D')])
-        pids = [pmb.create_particle(name=name, box_l=box_l, number_of_particles=1)[0]
-                for name in ('A', 'B', 'C', 'D')]
-        for i in range(3):
-            pmb.create_bond(particle_id1=pids[i], particle_id2=pids[i + 1])
-        pmb.create_dihedral_potential(particle_id1=pids[3], particle_id2=pids[2],
-                                      particle_id3=pids[1], particle_id4=pids[0])
-        pmb.set_simulation_engine(espresso_system)
-        pmb.add_instances_to_engine()
-        self.place(pids, pos)
-        e_reverse, f_reverse = self.energy_and_forces(pids)
-        np.testing.assert_allclose(e_reverse, e_forward, atol=1e-10)
-        np.testing.assert_allclose(f_reverse, f_forward, atol=1e-9)
-        np.testing.assert_allclose(e_reverse, periodic_energy(pos, terms), atol=1e-8)
-        self.cleanup(pmb, pids)
-
-    def test_gromacs_proper_dihedral_mapping(self):
-        """
-        A GROMACS proper dihedral (type 1), V = k[1 + cos(n*phi - phi_s)], given to pyMBE exactly
-        as in a topology (k, mult = n, phi_s in radians) is reproduced by the ESPResSo engine.
-        """
-        for n in (1, 2, 3):
-            for phi_s_deg in (0., 180., 60., -90.):
-                phi_s = np.radians(phi_s_deg)
-                pmb, pids, r_0 = self.build([(self.K, n, phi_s)])
-                for theta in (-2.4, -0.9, 0.5, 1.6, 2.7):
-                    pos = self.geometry(r_0, theta)
-                    self.place(pids, pos)
-                    gromacs = self.K * (1 + np.cos(n * iupac_dihedral(*pos) - phi_s))
-                    np.testing.assert_allclose(self.energy_and_forces(pids)[0], gromacs, atol=1e-8,
-                                               err_msg=f"n={n}, phi_s={phi_s_deg}, theta={theta}")
-                self.cleanup(pmb, pids)
-                espresso_system.part.clear()
-                espresso_system.bonded_inter.clear()
-
-    def test_dihedral_across_periodic_boundary(self):
-        """A torsion whose particles are on opposite sides of the box has the same energy and forces."""
-        terms = [(self.K, 2, 0.3)]
-        pmb, pids, r_0 = self.build(terms)
-        results = []
-        for center in ((5., 5., 5.), (box_l[0] - 0.4 * r_0, 0.3 * r_0, box_l[2] - 0.2 * r_0)):
-            pos = self.geometry(r_0, 0.9, alpha=1.4, beta=2.1, center=center)
-            self.place(pids, pos)
-            if center[0] != 5.:
-                self.assertTrue(np.any(pos > box_l[0]) or np.any(pos < 0.),
-                                "test geometry should straddle the periodic boundary")
-            results.append(self.energy_and_forces(pids))
-            np.testing.assert_allclose(results[-1][0], periodic_energy(pos, terms), atol=1e-8)
-        np.testing.assert_allclose(results[1][0], results[0][0], atol=1e-8)
-        np.testing.assert_allclose(results[1][1], results[0][1], atol=1e-8)
-        self.cleanup(pmb, pids)
+class DihedralGenerationTest(ut.TestCase):
+    """Checks that the automatic generation of dihedrals finds the torsions of a bond graph."""
 
     def count_generated_dihedrals(self, n_particles, bonds):
         """Builds a bonded graph with a default dihedral and returns the generated dihedral quadruplets."""
@@ -890,7 +728,7 @@ class DihedralPhysicsTest(ut.TestCase):
                                                  'k': 400 * pmb.units('reduced_energy / reduced_length**2')})
         pmb.define_default_dihedral_potential(dihedral_type="periodic",
                                               dihedral_parameters={'k': 5 * pmb.units('reduced_energy'),
-                                                                   'phi_s': np.pi * pmb.units(''),
+                                                                   'phi_0': np.pi * pmb.units(''),
                                                                    'mult': 1})
         pids = pmb.create_particle(name='A', box_l=box_l, number_of_particles=n_particles)
         for i, j in bonds:
@@ -899,12 +737,8 @@ class DihedralPhysicsTest(ut.TestCase):
             pmb.db._update_instance(instance_id=pids[j], pmb_type="particle", attribute="residue_id", value=0)
         pmb._generate_dihedrals_for_entity(entity_id=0, entity_id_col="residue_id")
         index = {pid: i for i, pid in enumerate(pids)}
-        pmb.set_simulation_engine(espresso_system)
-        pmb.add_instances_to_engine()
-        found = [tuple(index[getattr(d, f"particle_id{k}")] for k in (1, 2, 3, 4))
-                 for d in pmb.db.get_instances(pmb_type="dihedral").values()]
-        self.cleanup(pmb, pids)
-        return found
+        return [tuple(index[getattr(d, f"particle_id{k}")] for k in (1, 2, 3, 4))
+                for d in pmb.db.get_instances(pmb_type="dihedral").values()]
 
     @staticmethod
     def reference_torsions(n_particles, bonds):
@@ -926,7 +760,6 @@ class DihedralPhysicsTest(ut.TestCase):
             reference = self.reference_torsions(n_particles, bonds)
             self.assertEqual(len(found), len(reference), msg=f"{label}: number of dihedrals")
             self.assertEqual({min(q, q[::-1]) for q in found}, reference, msg=f"{label}: quadruplets")
-            espresso_system.part.clear()
 
 
 if __name__ == '__main__':

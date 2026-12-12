@@ -28,9 +28,9 @@
 #          ESPResSo Dihedral object per term
 #   3. validation of the ESPResSo <-> GROMACS proper-dihedral (type 1) mapping
 #        - pyMBE takes the GROMACS type 1 parameters as they appear in a topology:
-#          V(phi) = k*[1 + cos(n*phi - phi_s)], phi in the IUPAC convention (cis = 0)
+#          V(phi) = k*[1 + cos(n*phi - phi_0)], phi in the IUPAC convention (cis = 0)
 #        - the ESPResSo engine adapter converts them to the ESPResSo Dihedral form
-#          V(phi) = k*[1 - cos(n*phi - phase)] internally, phase = -(phi_s + pi)
+#          V(phi) = k*[1 - cos(n*phi - phase)] internally, phase = phi_0 + pi
 
 
 import numpy as np
@@ -75,7 +75,7 @@ def dihedral_terms_on_particle(particle_id):
 # (A, B, C, D) picks up the periodic dihedral defined below.
 pmb.define_dihedral_potential(dihedral_type="periodic",
                               dihedral_parameters={'k': 5 * pmb.units('reduced_energy'),
-                                                   'phi_s': np.pi * pmb.units(''),
+                                                   'phi_0': np.pi * pmb.units(''),
                                                    'mult': 1},
                               particle_quadruplets=[('A', 'B', 'C', 'D')])
 
@@ -93,9 +93,7 @@ molecule_ids = pmb.create_molecule(name="Mol_1",
                                    gen_dihedral=True)
 pmb.add_instances_to_engine()
 
-molecule_pids = pmb.db._find_instance_ids_by_attribute(pmb_type="particle",
-                                                       attribute="molecule_id",
-                                                       value=molecule_ids[0])
+molecule_pids = pmb.get_particle_id_map(object_name="Mol_1")["molecule_map"][molecule_ids[0]]
 print("\n############ Demo 1: linear molecule with gen_dihedral=True ############")
 print(pmb.get_instances_df(pmb_type="dihedral"))
 assert len(pmb.get_instances_df(pmb_type="dihedral")) == 1, "Demo 1: expected one dihedral"
@@ -110,8 +108,8 @@ pmb.db.delete_templates(pmb_type="dihedral")
 # Demo 2: multi-term dihedral on one quadruplet
 # ======================================================================
 multi_term_parameters = [
-    {'k': 4 * pmb.units('reduced_energy'), 'phi_s': 0.0 * pmb.units(''), 'mult': 1},
-    {'k': 2 * pmb.units('reduced_energy'), 'phi_s': np.pi * pmb.units(''), 'mult': 3},
+    {'k': 4 * pmb.units('reduced_energy'), 'phi_0': 0.0 * pmb.units(''), 'mult': 1},
+    {'k': 2 * pmb.units('reduced_energy'), 'phi_0': np.pi * pmb.units(''), 'mult': 3},
 ]
 pmb.define_dihedral_potential(dihedral_type="periodic",
                               dihedral_parameters=multi_term_parameters,
@@ -142,17 +140,17 @@ pmb.db.delete_templates(pmb_type="dihedral")
 # ======================================================================
 # Demo 3: ESPResSo <-> GROMACS proper dihedral (type 1) mapping
 # ======================================================================
-# A GROMACS proper dihedral line "phi_s k n" (phi_s in degrees) is passed to pyMBE as it is:
-# same k, mult = n and phi_s converted to radians. The ESPResSo engine applies the conversion
-# to the ESPResSo Dihedral form internally (phase = -(phi_s + pi)).
-gromacs_phi_s_deg = 180.0
+# A GROMACS proper dihedral line "phi_0 k n" (phi_0 in degrees) is passed to pyMBE as it is:
+# same k, mult = n and phi_0 converted to radians. The ESPResSo engine applies the conversion
+# to the ESPResSo Dihedral form internally (phase = phi_0 + pi).
+gromacs_phi_0_deg = 180.0
 gromacs_k = 3.5          # reduced units here; kJ/mol in a real GROMACS topology
 gromacs_n = 2
-phi_s = np.deg2rad(gromacs_phi_s_deg)
+phi_0 = np.deg2rad(gromacs_phi_0_deg)
 
 pmb.define_dihedral_potential(dihedral_type="periodic",
                               dihedral_parameters={'k': gromacs_k * pmb.units('reduced_energy'),
-                                                   'phi_s': phi_s * pmb.units(''),
+                                                   'phi_0': phi_0 * pmb.units(''),
                                                    'mult': gromacs_n},
                               particle_quadruplets=[('A', 'B', 'C', 'D')])
 
@@ -171,10 +169,10 @@ params = dihedral_terms_on_particle(pids[1])[0].get_params()
 print("\n############ Demo 3: GROMACS proper dihedral (type 1) mapping ############")
 print(f"  bend  = {params['bend']}   (GROMACS k = {gromacs_k})")
 print(f"  mult  = {params['mult']}   (GROMACS n = {gromacs_n})")
-print(f"  phase = {params['phase']:.6f}   (-(radians(phi_s) + pi) = {-(phi_s + np.pi):.6f}, converted by the ESPResSo engine)")
+print(f"  phase = {params['phase']:.6f}   (radians(phi_0) + pi = {phi_0 + np.pi:.6f}, converted by the ESPResSo engine)")
 assert np.isclose(params['bend'], gromacs_k)
 assert params['mult'] == gromacs_n
-assert np.isclose(params["phase"], -(phi_s + np.pi))
+assert np.isclose(params["phase"], phi_0 + np.pi)
 print("Demo 3: GROMACS proper dihedral (type 1) mapping verified OK")
 
 for inst_id in pids:

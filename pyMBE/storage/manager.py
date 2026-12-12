@@ -75,7 +75,16 @@ class Manager:
             List of all supported pyMBE object types.
 
         espresso_bond_instances ('dict[int,espressomd.interactions.BondedInteraction]'):
-            List of active instances of bonded interactions from ESPResSo.
+            Active ESPResSo bond interactions, one object per bond template name.
+
+        espresso_angle_instances ('dict[str,espressomd.interactions.BondedInteraction]'):
+            Active ESPResSo angle interactions, one object per angle template name.
+
+        espresso_dihedral_instances ('dict[str,list[espressomd.interactions.BondedInteraction]]'):
+            Active ESPResSo dihedral interactions, keyed by dihedral template name. Unlike bond and
+            angle templates, which store a single interaction object, a dihedral template maps to a
+            list with one ESPResSo interaction per term of the potential (one term for GROMACS
+            type 1, several terms with different multiplicities for GROMACS type 9).
     """
 
     def __init__(self,units):
@@ -593,9 +602,13 @@ class Manager:
 
         Notes:
             - Allowed updates:
-                * ``particle``: ``initial_state``, ``residue_id``, ``molecule_id``, ``assembly_id`` 
+                * ``particle``: ``initial_state``, ``residue_id``, ``molecule_id``, ``assembly_id``,
+                  ``particle_id``, ``position``, ``added_to_engine``
                 * ``residue``: ``molecule_id``, ``assembly_id``
                 * ``molecule``: ``assembly_id``
+                * ``bond``: ``particle_id1``, ``particle_id2``, ``added_to_engine``
+                * ``angle``: ``particle_id1``, ``particle_id2``, ``particle_id3``, ``added_to_engine``
+                * ``dihedral``: ``particle_id1`` ... ``particle_id4``, ``added_to_engine``
                 * All other types: no attribute updates allowed.
             - The method replaces the instance with a new Pydantic model
             using ``copy(update=...)`` to maintain immutability and

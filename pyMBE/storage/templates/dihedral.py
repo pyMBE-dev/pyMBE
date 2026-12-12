@@ -36,7 +36,7 @@ class DihedralTemplate(PMBBaseModel):
 
         dihedral_type ('str'):
             Type of dihedral potential. Supported: "periodic" (the GROMACS
-            proper dihedral, type 1, ``V(phi) = k*[1 + cos(n*phi - phi_s)]``). "tabulated"
+            proper dihedral, type 1, ``V(phi) = k*[1 + cos(n*phi - phi_0)]``). "tabulated"
             is reserved for force fields that need Ryckaert-Bellemans or improper
             dihedrals and is not implemented yet.
 
@@ -57,7 +57,7 @@ class DihedralTemplate(PMBBaseModel):
             ``[dihedrals]`` lines (different multiplicities) on the same
             quadruplet, so a dihedral template holds a list of terms. For
             ``dihedral_type == "periodic"`` each term is a dictionary with keys
-            ``k`` (energy), ``phi_s`` (dimensionless, radians) and ``mult``
+            ``k`` (energy), ``phi_0`` (dimensionless, radians) and ``mult``
             (dimensionless, the integer multiplicity).
 
     Notes:
@@ -69,7 +69,7 @@ class DihedralTemplate(PMBBaseModel):
           quadruplet: ``make_dihedral_key("A", "B", "C", "D")`` equals
           ``make_dihedral_key("D", "C", "B", "A")``.
         - The parameters are stored in the GROMACS proper dihedral (type 1)
-          convention, ``V(phi) = k*[1 + cos(n*phi - phi_s)]`` with ``phi_s``
+          convention, ``V(phi) = k*[1 + cos(n*phi - phi_0)]`` with ``phi_0``
           in radians and ``phi`` in the IUPAC convention (cis = 0). The
           simulation-engine adapter converts them to the engine's own form.
     """
