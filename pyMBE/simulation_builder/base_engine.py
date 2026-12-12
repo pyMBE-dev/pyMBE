@@ -20,7 +20,7 @@ from abc import ABC,abstractmethod
 import numpy as np
 
 class SimulationEngine(ABC):
-    """Base Class for simulation engines contains methods """
+    """Base Class for simulation engines."""
     @abstractmethod
     def _check_bond_inputs(self):  # pragma: no cover
         pass
@@ -35,7 +35,7 @@ class SimulationEngine(ABC):
         pass
     def calculate_center_of_mass(self, instance_id, pmb_type):
         """
-        Calculates the center of mass of a pyMBE object instance in an ESPResSo system.
+        Calculates the center of mass of a pyMBE object instance.
 
         Args:
             instance_id ('int'):
@@ -52,8 +52,7 @@ class SimulationEngine(ABC):
 
         Notes:
             - This method assumes equal mass for all particles.
-            - Periodic boundary conditions are *not* unfolded; positions are taken
-            directly from ESPResSo particle coordinates.
+            - Periodic boundary conditions are *not* unfolded.
         """
         center_of_mass = np.zeros(3)
         axis_list = [0,1,2]

@@ -561,12 +561,12 @@ class Test(ut.TestCase):
         pmb.db.delete_templates(pmb_type="dihedral")
         pmb.db.delete_templates(pmb_type="bond")
 
-    def test_create_hydrogel_with_gen_dihedral_generates_chain_dihedrals(self):
+    def build_hydrogel(self, mpc, junction_quadruplets):
         """
-        Test that create_hydrogel generates the dihedrals internal to every chain, i.e. mpc-3 per chain,
-        and none involving the crosslinker nodes.
+        Builds a diamond hydrogel with chains of C beads and N crosslinkers using gen_dihedral=True.
+        A default dihedral is always defined; junction_quadruplets get explicit templates.
+        Returns (pmb, names of the particles of every generated dihedral, number of chains).
         """
-        mpc = 5
         pmb = pyMBE.pymbe_library(seed=42)
         bond_length = 0.355 * pmb.units.nm
         pmb.define_particle(name="N", sigma=bond_length, epsilon=1 * pmb.units("reduced_energy"))
@@ -577,36 +577,74 @@ class Test(ut.TestCase):
                         bond_parameters={"r_0": bond_length,
                                          "k": 400 * pmb.units("reduced_energy / reduced_length**2")},
                         particle_pairs=[["C", "C"], ["C", "N"]])
+        parameters = {'k': 5 * pmb.units('reduced_energy'),
+                      'phi_0': np.pi * pmb.units(''),
+                      'mult': 1}
         pmb.define_default_dihedral_potential(dihedral_type="periodic",
-                                              dihedral_parameters={'k': 5 * pmb.units('reduced_energy'),
-                                                                   'phi_0': np.pi * pmb.units(''),
-                                                                   'mult': 1})
+                                              dihedral_parameters=parameters)
+        if junction_quadruplets:
+            pmb.define_dihedral_potential(dihedral_type="periodic",
+                                          dihedral_parameters=parameters,
+                                          particle_quadruplets=junction_quadruplets)
         lattice = DiamondLattice(mpc, bond_length)
         hydrogel_box_l = [lattice.box_l] * 3
+        espresso_system.box_l = hydrogel_box_l
+        pmb.initialize_lattice_builder(lattice)
+        node_topology = [{"particle_name": "N", "lattice_index": index} for index in lattice.indices]
+        chain_topology = [{"node_start": str(lattice.indices[connectivity[0]]),
+                           "node_end": str(lattice.indices[connectivity[1]]),
+                           "molecule_name": "chain"} for connectivity in lattice.connectivity]
+        pmb.define_hydrogel("gel", node_topology, chain_topology)
+        pmb.create_hydrogel("gel", hydrogel_box_l, gen_dihedral=True)
+        particle_names = {pid: inst.name for pid, inst in pmb.db.get_instances(pmb_type="particle").items()}
+        names = [tuple(particle_names[getattr(dihedral, f"particle_id{i}")] for i in (1, 2, 3, 4))
+                 for dihedral in pmb.db.get_instances(pmb_type="dihedral").values()]
+        return pmb, names, len(lattice.connectivity)
+
+    def test_create_hydrogel_without_crosslinker_templates_generates_chain_dihedrals(self):
+        """
+        Without explicit crosslinker templates, only the mpc-3 dihedrals internal to every chain are
+        generated, even if a default dihedral is defined.
+        """
+        mpc = 5
         try:
-            espresso_system.box_l = hydrogel_box_l
-            pmb.initialize_lattice_builder(lattice)
-            node_topology = [{"particle_name": "N", "lattice_index": index} for index in lattice.indices]
-            chain_topology = [{"node_start": str(lattice.indices[connectivity[0]]),
-                               "node_end": str(lattice.indices[connectivity[1]]),
-                               "molecule_name": "chain"} for connectivity in lattice.connectivity]
-            pmb.define_hydrogel("gel", node_topology, chain_topology)
-            pmb.create_hydrogel("gel", hydrogel_box_l, gen_dihedral=True)
+            with self.assertLogs(level="WARNING"):
+                _, names, n_chains = self.build_hydrogel(mpc, junction_quadruplets=[])
+            self.assertEqual(names, [("C", "C", "C", "C")] * (n_chains * (mpc - 3)))
+        finally:
+            espresso_system.box_l = box_l
+
+    def test_create_hydrogel_with_crosslinker_templates_generates_all_dihedrals(self):
+        """
+        With templates for every crosslinker quadruplet of the diamond lattice (8 crosslinkers of
+        functionality 4, 16 chains), all of them are generated and added to ESPResSo:
+        NCCC: 2 per chain; CNCC: each of the 6 chain pairs of a crosslinker, extended on either side.
+        """
+        mpc = 5
+        try:
+            pmb, names, n_chains = self.build_hydrogel(mpc, junction_quadruplets=[('N', 'C', 'C', 'C'),
+                                                                                  ('C', 'N', 'C', 'C')])
+            n_nodes = n_chains // 2
+            self.assertEqual(names.count(("C", "C", "C", "C")), n_chains * (mpc - 3))
+            self.assertEqual(sum("N" in quad and quad.index("N") in (0, 3) for quad in names), 2 * n_chains)
+            self.assertEqual(sum("N" in quad and quad.index("N") in (1, 2) for quad in names), 12 * n_nodes)
+            self.assertEqual(len(names), n_chains * (mpc - 1) + 12 * n_nodes)
             pmb.set_simulation_engine(espresso_system)
             pmb.add_instances_to_engine()
-
-            dihedrals = pmb.db.get_instances(pmb_type="dihedral")
-            particle_names = {pid: inst.name for pid, inst in pmb.db.get_instances(pmb_type="particle").items()}
-            self.assertEqual(len(dihedrals), len(lattice.connectivity) * (mpc - 3))
-            for dihedral in dihedrals.values():
-                names = [particle_names[getattr(dihedral, f"particle_id{i}")] for i in (1, 2, 3, 4)]
-                self.assertNotIn("N", names, msg="crosslinker-adjacent dihedrals are not generated")
             n_engine_dihedrals = sum(1 for particle in espresso_system.part.all()
                                      for bond in particle.bonds if len(bond) == 4)
-            self.assertEqual(n_engine_dihedrals, len(dihedrals))
+            self.assertEqual(n_engine_dihedrals, len(names))
         finally:
             espresso_system.part.clear()
             espresso_system.bonded_inter.clear()
+            espresso_system.box_l = box_l
+
+    def test_create_hydrogel_with_partial_crosslinker_templates_raises_error(self):
+        """Defining only some of the crosslinker dihedrals is an error."""
+        try:
+            with self.assertRaisesRegex(ValueError, "Missing definitions"):
+                self.build_hydrogel(5, junction_quadruplets=[('N', 'C', 'C', 'C')])
+        finally:
             espresso_system.box_l = box_l
 
 
