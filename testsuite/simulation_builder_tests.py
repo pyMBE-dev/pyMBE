@@ -166,20 +166,24 @@ class Test(ut.TestCase):
 
     @ut.skipIf(not is_engine_available("ESPResSo"), "ESPResSo engine is unavailable")
     def test_espresso_engine_update_particle_id(self):
-        """Checks that particle IDs are propagated to both bond endpoints."""
+        """Checks that particle IDs are propagated to every bond, angle and dihedral endpoint."""
         local_pmb = pymbe_library(seed=32)
         local_pmb.set_simulation_engine(espresso_system)
         engine = local_pmb.simulation_engine
         engine.db = Mock()
-        engine.db._find_instance_ids_by_attribute.side_effect = [[10], [11]]
+        # lookups: bond (2 slots), angle (3 slots), dihedral (4 slots)
+        engine.db._find_instance_ids_by_attribute.side_effect = [[10], [11], [], [], [12], [], [], [], [13]]
 
         engine.update_particle_id(old_pid=2, new_pid=8)
 
-        self.assertEqual(engine.db._update_instance.call_count, 3)
+        self.assertEqual(engine.db._update_instance.call_count, 5)
         calls = engine.db._update_instance.call_args_list
         self.assertEqual(calls[0].kwargs["value"], 8)
-        self.assertEqual(calls[1].kwargs["instance_id"], 10)
-        self.assertEqual(calls[2].kwargs["instance_id"], 11)
+        updated = [(c.kwargs["pmb_type"], c.kwargs["attribute"], c.kwargs["instance_id"]) for c in calls[1:]]
+        self.assertEqual(updated, [("bond", "particle_id1", 10),
+                                   ("bond", "particle_id2", 11),
+                                   ("angle", "particle_id3", 12),
+                                   ("dihedral", "particle_id4", 13)])
 
     @ut.skipIf(not is_engine_available("ESPResSo"), "ESPResSo engine is unavailable")
     def test_espresso_engine_add_instances_id_collision(self):
@@ -188,7 +192,8 @@ class Test(ut.TestCase):
         local_pmb.set_simulation_engine(espresso_system)
         engine = local_pmb.simulation_engine
         engine.db = Mock()
-        engine.db._find_instance_ids_by_attribute.side_effect = [[1], [2], [], []]
+        # particle (missing), particle (added), bond, angle, dihedral lookups
+        engine.db._find_instance_ids_by_attribute.side_effect = [[1], [2], [], [], []]
         engine._get_particle_ids_in_espresso = Mock(return_value=[1, 2])
         engine.update_particle_id = Mock()
         engine._add_particle = Mock()

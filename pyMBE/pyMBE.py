@@ -39,6 +39,7 @@ from pyMBE.storage.templates.protein import ProteinTemplate
 from pyMBE.storage.templates.hydrogel import HydrogelTemplate, HydrogelNode, HydrogelChain
 from pyMBE.storage.templates.bond import BondTemplate
 from pyMBE.storage.templates.angle import AngleTemplate
+from pyMBE.storage.templates.dihedral import DihedralTemplate
 ## Instances
 from pyMBE.storage.instances.particle import ParticleInstance
 from pyMBE.storage.instances.residue import ResidueInstance
@@ -47,6 +48,7 @@ from pyMBE.storage.instances.peptide import PeptideInstance
 from pyMBE.storage.instances.protein import ProteinInstance
 from pyMBE.storage.instances.bond import BondInstance
 from pyMBE.storage.instances.angle import AngleInstance
+from pyMBE.storage.instances.dihedral import DihedralInstance
 from pyMBE.storage.instances.hydrogel import HydrogelInstance
 
 if importlib.util.find_spec("espressomd"):
@@ -194,7 +196,7 @@ class pymbe_library():
                 if required_key not in pka_entry:
                     raise ValueError(f'missing a required key "{required_key}" in entry "{pka_name}" of pka_set ("{pka_entry}")')
 
-    def _create_hydrogel_chain(self, hydrogel_chain, nodes,box_l, use_default_bond=False, gen_angle=False):
+    def _create_hydrogel_chain(self, hydrogel_chain, nodes,box_l, use_default_bond=False, gen_angle=False, gen_dihedral=False):
         """
         Creates a chain between two nodes of a hydrogel.
 
@@ -210,6 +212,11 @@ class pymbe_library():
             gen_angle ('bool', optional):
                 If True, generate the angle potentials internal to the created
                 chain molecule. Junction angles near the hydrogel crosslinkers
+                are handled separately at the hydrogel level.
+
+            gen_dihedral ('bool', optional):
+                If True, generate the dihedral potentials internal to the created
+                chain molecule. Dihedrals involving the hydrogel crosslinkers
                 are handled separately at the hydrogel level.
 
         Return:
@@ -266,7 +273,8 @@ class pymbe_library():
                                       backbone_vector=np.array(backbone_vector)/l0,
                                       use_default_bond=use_default_bond,
                                       reverse_residue_order=reverse_residue_order,
-                                      gen_angle=gen_angle)[0]
+                                      gen_angle=gen_angle,
+                                      gen_dihedral=gen_dihedral)[0]
         chain_pids = self.db._find_instance_ids_by_attribute(pmb_type="particle",
                                                              attribute="molecule_id",
                                                              value=mol_id)
@@ -321,6 +329,53 @@ class pymbe_library():
                                           particle_id2=central_particle_id,
                                           particle_id3=side_particle_id3,
                                           use_default_angle=False)
+
+    def _generate_hydrogel_crosslinker_dihedrals(self, node_particle_ids):
+        """
+        Generate the hydrogel dihedrals that involve at least one crosslinker.
+
+        These are the bonded quadruplets that are not internal to a single chain.
+        If the user defines any explicit dihedral template for such quadruplets,
+        then all required ones must be defined. If none are defined, hydrogel
+        construction proceeds without crosslinker-adjacent dihedrals. As for the
+        crosslinker angles, the default dihedral template is not used here.
+
+        Args:
+            node_particle_ids ('set[int]'): particle ids of the hydrogel crosslinkers.
+        """
+        particle_instances = self.db.get_instances(pmb_type="particle")
+        bonded_neighbors = {}
+        for bond in self.db.get_instances(pmb_type="bond").values():
+            bonded_neighbors.setdefault(bond.particle_id1, set()).add(bond.particle_id2)
+            bonded_neighbors.setdefault(bond.particle_id2, set()).add(bond.particle_id1)
+
+        quadruplets = []
+        for j in sorted(bonded_neighbors):
+            for k in sorted(bonded_neighbors[j]):
+                if k < j:
+                    continue  # visit each central bond once
+                for i in sorted(bonded_neighbors[j] - {k}):
+                    for l in sorted(bonded_neighbors[k] - {j}):
+                        quadruplet = (i, j, k, l)
+                        if i == l or not node_particle_ids.intersection(quadruplet):
+                            continue
+                        names = [particle_instances[pid].name for pid in quadruplet]
+                        quadruplets.append((quadruplet, DihedralTemplate.make_dihedral_key(*names)))
+
+        defined_templates = self.db.get_templates(pmb_type="dihedral")
+        if not any(key in defined_templates for _, key in quadruplets):
+            logging.warning("No dihedral templates defined for hydrogel crosslinkers")
+            return
+        missing_keys = sorted({key for _, key in quadruplets if key not in defined_templates})
+        if missing_keys:
+            raise ValueError("Hydrogel crosslinker-adjacent dihedral templates must be defined for all required quadruplets. "
+                             f"Missing definitions for: {missing_keys}")
+        for (i, j, k, l), _ in quadruplets:
+            self.create_dihedral_potential(particle_id1=i,
+                                           particle_id2=j,
+                                           particle_id3=k,
+                                           particle_id4=l,
+                                           use_default_dihedral=False)
 
     def _create_hydrogel_node(self, node_index, node_name,box_l):
         """
@@ -838,7 +893,7 @@ class pymbe_library():
         return counterion_number
 
 
-    def create_hydrogel(self, name, box_l, use_default_bond=False, gen_angle=False):
+    def create_hydrogel(self, name, box_l, use_default_bond=False, gen_angle=False, gen_dihedral=False):
         """ 
         Creates a hydrogel in the system using a pyMBE hydrogel template given by 'name'.
 
@@ -855,6 +910,11 @@ class pymbe_library():
                 If True, generate angle potentials for the internal hydrogel
                 chains and, when explicitly defined, for all crosslinker-adjacent
                 triplets. Defaults to False.
+
+            gen_dihedral ('bool', optional):
+                If True, generate dihedral potentials for the internal hydrogel
+                chains and, when explicitly defined, for all crosslinker-adjacent
+                quadruplets. Defaults to False.
 
         Returns:
             ('int'): id of the hydrogel instance created.
@@ -886,6 +946,7 @@ class pymbe_library():
                                                       box_l=box_l,
                                                       use_default_bond=use_default_bond,
                                                       gen_angle=gen_angle,
+                                                      gen_dihedral=gen_dihedral,
                                                       )
             self.db._update_instance(instance_id=molecule_id,
                                      pmb_type="molecule",
@@ -938,13 +999,16 @@ class pymbe_library():
         if gen_angle:
             self._generate_hydrogel_crosslinker_angles(
                                                        central_particle_ids=hydrogel_angle_centers)
+        if gen_dihedral:
+            self._generate_hydrogel_crosslinker_dihedrals(
+                node_particle_ids={node["id"] for node in nodes.values()})
         # Register an hydrogel instance in the pyMBE databasegit 
         self.db._register_instance(HydrogelInstance(name=name,
                                                     assembly_id=assembly_id))
         return assembly_id
 
 
-    def create_molecule(self, name, number_of_molecules, box_l, list_of_first_residue_positions=None, backbone_vector=None, use_default_bond=False, reverse_residue_order = False, gen_angle=False):
+    def create_molecule(self, name, number_of_molecules, box_l, list_of_first_residue_positions=None, backbone_vector=None, use_default_bond=False, reverse_residue_order = False, gen_angle=False, gen_dihedral=False):
         """
         Creates instances of a given molecule template name into ESPResSo.
 
@@ -1083,6 +1147,10 @@ class pymbe_library():
             self.db._register_instance(inst)
             if gen_angle:
                 self._generate_angles_for_entity(
+                    entity_id=molecule_id,
+                    entity_id_col='molecule_id')
+            if gen_dihedral:
+                self._generate_dihedrals_for_entity(
                     entity_id=molecule_id,
                     entity_id_col='molecule_id')
             first_residue = True
@@ -1234,7 +1302,7 @@ class pymbe_library():
             mol_ids.append(molecule_id)
         return mol_ids
 
-    def create_residue(self, name, box_l, central_bead_position=None,use_default_bond=False, backbone_vector=None, gen_angle=False):
+    def create_residue(self, name, box_l, central_bead_position=None,use_default_bond=False, backbone_vector=None, gen_angle=False, gen_dihedral=False):
         """
         Creates a residue  into ESPResSo.
 
@@ -1364,6 +1432,10 @@ class pymbe_library():
             self._generate_angles_for_entity(
                                              entity_id=residue_id,
                                              entity_id_col="residue_id")
+        if gen_dihedral:
+            self._generate_dihedrals_for_entity(
+                                                entity_id=residue_id,
+                                                entity_id_col="residue_id")
         return  residue_id
 
     def define_bond(self, bond_type, bond_parameters, particle_pairs):
@@ -1627,6 +1699,254 @@ class pymbe_library():
                     except ValueError:
                         # No angle template defined for this triplet — skip
                         continue
+
+    def _build_dihedral_terms(self, dihedral_type, dihedral_parameters):
+        """
+        Validate user input for a dihedral potential and cast it into the list
+        of ``PintQuantity`` terms stored in a `DihedralTemplate`.
+
+        Args:
+            dihedral_type ('str'):
+                Type of dihedral potential. Supported: "periodic".
+
+            dihedral_parameters ('dict' or 'list[dict]'):
+                Parameters of the dihedral potential. GROMACS-style force fields
+                stack several terms (with different multiplicities) on the same
+                quadruplet, so a list of term dictionaries is accepted. A single
+                dictionary is treated as a one-term dihedral. For the "periodic"
+                type each term must contain:
+                    - "k" ('pint.Quantity'): Torsion stiffness with dimensions of energy.
+                    - "phi_0" ('pint.Quantity'): Phase of the GROMACS proper dihedral (type 1), dimensionless (radians). The dihedral angle follows the IUPAC convention (cis = 0, trans = pi).
+                    - "mult" ('int'): Multiplicity (number of minima).
+
+        Returns:
+            ('list[dict[str, PintQuantity]]'): One dictionary per dihedral term.
+        """
+        valid_dihedral_types = ["periodic", "tabulated"]
+        if dihedral_type not in valid_dihedral_types:
+            raise NotImplementedError(f"Dihedral potential type '{dihedral_type}' currently not implemented in pyMBE, accepted types are {valid_dihedral_types}")
+        if dihedral_type == "tabulated":
+            raise NotImplementedError("Tabulated dihedral potentials are not supported yet")
+
+        if isinstance(dihedral_parameters, dict):
+            term_list = [dihedral_parameters]
+        else:
+            term_list = list(dihedral_parameters)
+        if not term_list:
+            raise ValueError("At least one dihedral term must be provided")
+
+        terms = []
+        for term in term_list:
+            if "k" not in term:
+                raise ValueError("Magnitude of the dihedral potential (k) is missing")
+            if "phi_0" not in term:
+                raise ValueError("Phase of the dihedral potential (phi_0) is missing")
+            if "mult" not in term:
+                raise ValueError("Multiplicity of the dihedral potential (mult) is missing")
+            mult = term["mult"]
+            if not isinstance(mult, self.units.Quantity):
+                mult = mult * self.units("")
+            mult_value = float(mult.to("dimensionless").magnitude)
+            if mult_value <= 0 or not mult_value.is_integer():
+                raise ValueError(f"Multiplicity of the dihedral potential (mult) must be a positive integer, got {term['mult']}")
+            terms.append({"k": PintQuantity.from_quantity(q=term["k"],
+                                                          expected_dimension="energy",
+                                                          ureg=self.units),
+                          "phi_0": PintQuantity.from_quantity(q=term["phi_0"],
+                                                              expected_dimension="dimensionless",
+                                                              ureg=self.units),
+                          "mult": PintQuantity.from_quantity(q=mult,
+                                                             expected_dimension="dimensionless",
+                                                             ureg=self.units)})
+        return terms
+
+    def define_dihedral_potential(self, dihedral_type, dihedral_parameters, particle_quadruplets):
+        """
+        Defines dihedral potential templates for each particle quadruplet in `particle_quadruplets`.
+
+        Args:
+            dihedral_type ('str'):
+                Type of dihedral potential. Supported: "periodic", the GROMACS proper
+                dihedral (type 1 for a single parameter set, type 9 for several) ``V(phi) = k*[1 + cos(n*phi - phi_0)]``.
+
+            dihedral_parameters ('dict' or 'list[dict]'):
+                Parameters of the dihedral potential, or a list of such
+                dictionaries to register several terms (different multiplicities)
+                on the same quadruplet. For the "periodic" type each term must
+                contain:
+                    - "k" ('pint.Quantity'): Torsion stiffness with dimensions of energy.
+                    - "phi_0" ('pint.Quantity'): Phase of the GROMACS proper dihedral (type 1), dimensionless (radians). The dihedral angle follows the IUPAC convention (cis = 0, trans = pi).
+                    - "mult" ('int'): Multiplicity (number of minima).
+
+            particle_quadruplets ('list[tuple[str,str,str,str]]'):
+                List of (particle1, particle2, particle3, particle4) name quadruplets.
+
+        Notes:
+            A single parameter set corresponds to the GROMACS proper dihedral type 1.
+            Passing a list of several parameter sets sums the terms on the same
+            quadruplet, which corresponds to the GROMACS multiple proper dihedral, type 9.
+            Parameters follow the GROMACS proper dihedral convention,
+            ``V(phi) = k*[1 + cos(n*phi - phi_0)]``: pass ``k``, ``mult = n`` and
+            ``phi_0`` (converted from degrees to radians) exactly as written in a
+            GROMACS topology. The dihedral angle ``phi`` follows the IUPAC/GROMACS
+            convention (cis = 0, trans = pi, right-handed rotation positive).
+            Any conversion needed by a simulation engine is applied internally by
+            the engine adapter, see `EspressoSimulation._create_dihedral_instance`.
+        """
+        terms = self._build_dihedral_terms(dihedral_type=dihedral_type,
+                                           dihedral_parameters=dihedral_parameters)
+        dihedral_names = []
+        for name1, name2, name3, name4 in particle_quadruplets:
+            tpl = DihedralTemplate(particle_name1=name1,
+                                   particle_name2=name2,
+                                   particle_name3=name3,
+                                   particle_name4=name4,
+                                   terms=terms,
+                                   dihedral_type=dihedral_type)
+            tpl._make_name()
+            if tpl.name in dihedral_names:
+                raise RuntimeError(f"Dihedral {tpl.name} has already been defined, please check the list of particle quadruplets")
+            dihedral_names.append(tpl.name)
+            self.db._register_template(tpl)
+
+    def define_default_dihedral_potential(self, dihedral_type, dihedral_parameters):
+        """
+        Defines a dihedral template as a "default" template in the pyMBE database.
+
+        Args:
+            dihedral_type ('str'):
+                Type of dihedral potential. Supported: "periodic".
+
+            dihedral_parameters ('dict' or 'list[dict]'):
+                Parameters of the dihedral potential (k, phi_0, mult), or a list
+                of such dictionaries for a multi-term dihedral.
+        """
+        terms = self._build_dihedral_terms(dihedral_type=dihedral_type,
+                                           dihedral_parameters=dihedral_parameters)
+        tpl = DihedralTemplate(terms=terms,
+                               dihedral_type=dihedral_type)
+        tpl.name = "default"
+        self.db._register_template(tpl)
+
+    def create_dihedral_potential(self, particle_id1, particle_id2, particle_id3, particle_id4, use_default_dihedral=False):
+        """
+        Creates a dihedral between four particle instances in an ESPResSo system
+        and registers it in the pyMBE database.
+
+        Args:
+            particle_id1 ('int'): ID of the first particle in the quadruplet.
+            particle_id2 ('int'): ID of the second particle in the quadruplet.
+            particle_id3 ('int'): ID of the third particle in the quadruplet.
+            particle_id4 ('int'): ID of the fourth particle in the quadruplet.
+            use_default_dihedral ('bool', optional): If True, use the default dihedral if no specific one is found.
+        """
+        particle_inst_1 = self.db.get_instance(pmb_type="particle", instance_id=particle_id1)
+        particle_inst_2 = self.db.get_instance(pmb_type="particle", instance_id=particle_id2)
+        particle_inst_3 = self.db.get_instance(pmb_type="particle", instance_id=particle_id3)
+        particle_inst_4 = self.db.get_instance(pmb_type="particle", instance_id=particle_id4)
+
+        # Verify that the i-j, j-k and k-l bonds of the quadruplet exist
+        bond_instances = self.db.get_instances(pmb_type="bond")
+        bonded_pairs = set()
+        for bond in bond_instances.values():
+            bonded_pairs.add(frozenset([bond.particle_id1, bond.particle_id2]))
+        chain = [(particle_id1, particle_id2),
+                 (particle_id2, particle_id3),
+                 (particle_id3, particle_id4)]
+        for pid_a, pid_b in chain:
+            if frozenset([pid_a, pid_b]) not in bonded_pairs:
+                raise ValueError(f"Cannot create dihedral: no bond exists between particle {pid_a} and particle {pid_b}.")
+
+        dihedral_tpl = self.get_dihedral_template(name1=particle_inst_1.name,
+                                                  name2=particle_inst_2.name,
+                                                  name3=particle_inst_3.name,
+                                                  name4=particle_inst_4.name,
+                                                  use_default_dihedral=use_default_dihedral)
+        dihedral_id = self.db._propose_instance_id(pmb_type="dihedral")
+        pmb_dihedral_instance = DihedralInstance(dihedral_id=dihedral_id,
+                                                 name=dihedral_tpl.name,
+                                                 particle_id1=particle_id1,
+                                                 particle_id2=particle_id2,
+                                                 particle_id3=particle_id3,
+                                                 particle_id4=particle_id4)
+        self.db._register_instance(instance=pmb_dihedral_instance)
+
+    def get_dihedral_template(self, name1, name2, name3, name4, use_default_dihedral=False):
+        """
+        Retrieves a dihedral template connecting four particle templates.
+
+        Args:
+            name1 ('str'): Name of the first particle in the quadruplet.
+            name2 ('str'): Name of the second particle in the quadruplet.
+            name3 ('str'): Name of the third particle in the quadruplet.
+            name4 ('str'): Name of the fourth particle in the quadruplet.
+            use_default_dihedral ('bool', optional): If True, fall back to the default dihedral template.
+
+        Returns:
+            ('DihedralTemplate'): The matching dihedral template.
+        """
+        dihedral_key = DihedralTemplate.make_dihedral_key(name1, name2, name3, name4)
+        try:
+            return self.db.get_template(name=dihedral_key, pmb_type="dihedral")
+        except ValueError:
+            pass
+
+        if use_default_dihedral:
+            return self.db.get_template(name="default", pmb_type="dihedral")
+
+        raise ValueError(f"No dihedral template found for '{name1}-{name2}-{name3}-{name4}', and default dihedrals are deactivated.")
+
+    def _generate_dihedrals_for_entity(self, entity_id, entity_id_col):
+        """
+        Auto-generates dihedrals from bond topology for an entity (molecule or residue).
+
+        For each bond ``(j, k)`` internal to the entity, this method forms the
+        candidate quadruplets ``(i, j, k, l)`` with ``i`` a bonded neighbour of
+        ``j`` and ``l`` a bonded neighbour of ``k``, and applies any matching
+        dihedral potential.
+
+        Args:
+            entity_id ('int'): The molecule_id or residue_id to generate dihedrals for.
+            entity_id_col ('str'): Either "molecule_id" or "residue_id".
+        """
+        # Get all particle IDs for this entity
+        particle_ids = self.db._find_instance_ids_by_attribute(pmb_type="particle",
+                                                               attribute=entity_id_col,
+                                                               value=entity_id)
+        if not particle_ids:
+            return
+
+        # Build neighbor map from bond instances
+        neighbors = {pid: set() for pid in particle_ids}
+        pid_set = set(particle_ids)
+        bond_instances = self.db.get_instances(pmb_type="bond")
+        for bond in bond_instances.values():
+            i, j = bond.particle_id1, bond.particle_id2
+            if i in pid_set and j in pid_set:
+                neighbors[i].add(j)
+                neighbors[j].add(i)
+
+        seen_quadruplets = set()
+        for j in particle_ids:
+            for k in sorted(neighbors[j]):
+                # Iterate over each internal bond (j, k) once
+                for i in sorted(neighbors[j] - {k}):
+                    for l in sorted(neighbors[k] - {j}):
+                        if i == l:
+                            continue
+                        quad = (i, j, k, l)
+                        if quad in seen_quadruplets or (l, k, j, i) in seen_quadruplets:
+                            continue
+                        seen_quadruplets.add(quad)
+                        try:
+                            self.create_dihedral_potential(particle_id1=i,
+                                                           particle_id2=j,
+                                                           particle_id3=k,
+                                                           particle_id4=l,
+                                                           use_default_dihedral=True)
+                        except ValueError:
+                            # No dihedral template defined for this quadruplet — skip
+                            continue
 
     def define_hydrogel(self, name, node_map, chain_map):
         """
