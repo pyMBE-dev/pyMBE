@@ -206,7 +206,7 @@ class Test(ut.TestCase):
                             "anion_name":"Cl",
                             "c_salt":1*pmb.units.nm,
                         "box_l":box_l}
-        self.assertRaisesRegex(ValueError, re.escape("Unknown units for c_salt, please provided it in [mol / volume] or [particle / volume], got [nanometer]"), pmb.create_added_salt, **input_parameters)
+        self.assertRaisesRegex(ValueError, re.escape("Unknown units for c_salt, please provide it in [mol / volume] or [particle / volume], got [nanometer]"), pmb.create_added_salt, **input_parameters)
         # Test that no salt ions are created if the wrong object names are provided
         input_parameters={"cation_name":"Na",
                             "anion_name":"X",

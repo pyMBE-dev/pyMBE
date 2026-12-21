@@ -709,20 +709,20 @@ class pymbe_library():
         # Calculate the number of ions in the simulation box
         volume=self.units.Quantity(np.prod(box_l), 'reduced_length**3')
         if c_salt.check('[substance] [length]**-3'):
-            N_ions= int((volume*c_salt.to('mol/reduced_length**3')*self.N_A).magnitude)
-            c_salt_calculated=N_ions/(volume*self.N_A)
+            N_ions= int((volume * c_salt.to('mol/reduced_length**3') * self.N_A).magnitude)
         elif c_salt.check('[length]**-3'):
-            N_ions= int((volume*c_salt.to('reduced_length**-3')).magnitude)
-            c_salt_calculated=N_ions/volume
+            N_ions= int((volume * c_salt.to('reduced_length**-3')).magnitude)
         else:
-            raise ValueError(f'Unknown units for c_salt, please provided it in [mol / volume] or [particle / volume], got [{c_salt.units}]')
+            raise ValueError(
+            "Unknown units for c_salt, please provide it in [mol / volume] "
+            f"or [particle / volume], got [{c_salt.units}]")
 
         N_cation = round(N_ions*abs(anion_charge))
         net_charge = N_cation*cation_charge
         N_anion = round(-net_charge/anion_charge)
         if abs(net_charge + N_anion*anion_charge) > self.charge_tolerance:
-            raise ValueError(f"Cannot create a charge-neutral salt of {N_ions} ion pairs "
-                             f"with {cation_charge=} and {anion_charge=}")
+            raise ValueError("Cannot create a charge-neutral salt "
+                        f"with {cation_charge=} and {anion_charge=}")
 
         self.create_particle(box_l=box_l,
                              name=cation_name,
@@ -730,6 +730,17 @@ class pymbe_library():
         self.create_particle(box_l=box_l,
                              name=anion_name,
                              number_of_particles=N_anion)
+
+        N_salt = (N_cation + N_anion) / (
+            abs(cation_charge) + abs(anion_charge)
+        )
+
+        c_salt_calculated = (
+            N_salt / (volume * self.N_A)
+            if c_salt.check('[substance] [length]**-3')
+            else N_salt / volume
+        )
+
         if c_salt_calculated.check('[substance] [length]**-3'):
             logging.info(f"added salt concentration of {c_salt_calculated.to('mol/L')} given by {N_cation} cations and {N_anion} anions")
         elif c_salt_calculated.check('[length]**-3'):

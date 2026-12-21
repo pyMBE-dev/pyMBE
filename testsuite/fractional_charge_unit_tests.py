@@ -232,5 +232,34 @@ class Test(ut.TestCase):
         self.create("half_charged", number_of_molecules=1)
         self.assertEqual(self.counterions("half_charged", neutralize_net_charge=True), {"Na": 0, "Cl": 0})
 
+    def test_added_salt_calculated_concentration(self):
+        """
+        Checks that create_added_salt() returns the actual salt
+        concentration after rounding the number of fractional ions.
+        """
+        self.define("Na_half", 0.5)
+        self.define("Cl_half", -0.5)
+
+        box_l = [10, 10, 10]
+        volume = np.prod(box_l) * self.pmb.units("reduced_length**3")
+        c_salt = 3.25 / volume
+
+        c_salt_calculated = self.pmb.create_added_salt(
+            box_l=box_l,
+            cation_name="Na_half",
+            anion_name="Cl_half",
+            c_salt=c_salt
+        )
+
+        self.assertEqual(self.count("Na_half"), 2)
+        self.assertEqual(self.count("Cl_half"), 2)
+
+        expected_c_salt = 4 / volume
+
+        self.assertAlmostEqual(
+            c_salt_calculated.to("reduced_length**-3").magnitude,
+            expected_c_salt.to("reduced_length**-3").magnitude
+        )
+
 if __name__ == "__main__":
     ut.main()
