@@ -2710,14 +2710,16 @@ class pymbe_library():
             ('reaction_methods.ConstantpHEnsemble'): 
                 Instance of a reaction_methods.ConstantpHEnsemble object from the espressomd library.
         """
-       
+
         RE = self.simulation_engine.setup_cpH(counter_ion=counter_ion, 
                                         constant_pH=constant_pH, 
                                         exclusion_range=exclusion_range, 
                                         use_exclusion_radius_per_type = use_exclusion_radius_per_type)
         return RE
 
-    def setup_gcmc(self, c_salt_res, salt_cation_name, salt_anion_name, activity_coefficient, exclusion_range=None, use_exclusion_radius_per_type = False):
+    def setup_gcmc(self, c_salt_res, salt_cation_name, salt_anion_name,
+                   activity_coefficient, exclusion_range=None,
+                   use_exclusion_radius_per_type = False):
         """
         Sets up grand-canonical coupling to a reservoir of salt.
         For reactive systems coupled to a reservoir, the grand-reaction method has to be used instead.

@@ -71,20 +71,26 @@ class Test(ut.TestCase):
             self.assertEqual(reactions["stoichiometry"][0], {"AH": -1, "A": 1})
             self.assertIsNone(reactions["simulation_method"][0])
 
-    def test_gcmc_requires_monovalent_salt(self):
+    def test_gcmc_requires_charge_neutral_salt(self):
         """
-        setup_gcmc() raises an error if the salt ions are not +1 and -1.
+        setup_gcmc() raises an error if the salt ions
+        do not form a charge-neutral 1:1 pair.
         """
-        for cation, anion, label in [("Ca", "Cl", "salt cation"),
-                                    ("Na", "SO4", "salt anion"),
-                                    ("Q+", "Cl", "salt cation")]:
-
-            self.assert_charge_error(label=label,
-                                    method=self.pmb.setup_gcmc,
-                                    c_salt_res=self.c_salt,
-                                    salt_cation_name=cation,
-                                    salt_anion_name=anion,
-                                    activity_coefficient=lambda x: 1.0)
+        for cation, anion in [
+            ("Ca", "Cl"),
+            ("Na", "SO4"),
+            ("Q+", "Cl")
+        ]:
+            with self.subTest(cation=cation, anion=anion):
+                with self.assertRaisesRegex(
+                    ValueError, "does not conserve charge"
+                ):
+                    self.pmb.setup_gcmc(
+                        c_salt_res=self.c_salt,
+                        salt_cation_name=cation,
+                        salt_anion_name=anion,
+                        activity_coefficient=lambda x: 1.0
+                    )
 
     def test_grxmc_reactions_requires_monovalent_ions(self):
         """

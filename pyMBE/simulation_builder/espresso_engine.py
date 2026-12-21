@@ -702,7 +702,9 @@ class EspressoSimulation(SimulationEngine):
             reaction.add_simulation_method(simulation_method="cpH")
         return RE
 
-    def setup_gcmc(self, c_salt_res, salt_cation_name, salt_anion_name, activity_coefficient, exclusion_range=None, use_exclusion_radius_per_type = False):
+    def setup_gcmc(self, c_salt_res, salt_cation_name, salt_anion_name,
+                   activity_coefficient, exclusion_range=None,
+                   use_exclusion_radius_per_type = False):
         """
         Sets up grand-canonical coupling to a reservoir of salt.
         For reactive systems coupled to a reservoir, the grand-reaction method has to be used instead.
@@ -718,17 +720,26 @@ class EspressoSimulation(SimulationEngine):
                 Name of the salt anion (e.g. Cl-) particle.
 
             activity_coefficient ('callable'):
-                A function that calculates the activity coefficient of an ion pair as a function of the ionic strength.
+                A function that calculates the activity coefficient of
+                an ion pair as a function of the ionic strength.
 
             exclusion_range('pint.Quantity', optional):
-                For distances shorter than this value, no particles will be inserted.
+                For distances shorter than this value,
+                no particles will be inserted.
 
             use_exclusion_radius_per_type('bool',optional):
-                Controls if one exclusion_radius for each espresso_type is used. Defaults to 'False'.
+                Controls if one exclusion_radius for each espresso_type
+                is used. Defaults to 'False'.
 
         Returns:
             ('reaction_methods.ReactionEnsemble'):
-                Instance of a reaction_methods.ReactionEnsemble object from the espressomd library.
+                Instance of a reaction_methods.ReactionEnsemble
+                object from the espressomd library.
+
+        Notes:
+            This method supports charge-neutral 1:1 salts with integer or
+            fractional ionic charges, provided that the cation and anion have
+            equal charge magnitudes and opposite signs.
         """
         from espressomd import reaction_methods
         if exclusion_range is None:
@@ -740,11 +751,14 @@ class EspressoSimulation(SimulationEngine):
         kwargs = {}
         if espressomd.version.version() >= (5, 1, 0):
             kwargs["system"] = self.espresso_system
-        RE = reaction_methods.ReactionEnsemble(kT=self.kT.to('reduced_energy').magnitude,
-                                               exclusion_range=exclusion_range,
-                                               seed=self.seed,
-                                               exclusion_radius_per_type = exclusion_radius_per_type,
-                                               **kwargs)
+
+        RE = reaction_methods.ReactionEnsemble(
+                kT=self.kT.to('reduced_energy').magnitude,
+                exclusion_range=exclusion_range, seed=self.seed,
+                exclusion_radius_per_type = exclusion_radius_per_type,
+                **kwargs
+            )
+
         # Determine the concentrations of the various species in the reservoir and the equilibrium constants
         determined_activity_coefficient = activity_coefficient(c_salt_res)
         K_salt = (c_salt_res.to('1/(N_A * reduced_length**3)')**2) * determined_activity_coefficient
@@ -760,12 +774,11 @@ class EspressoSimulation(SimulationEngine):
         salt_anion_es_type = anion_state.es_type
         salt_cation_charge = cation_state.z
         salt_anion_charge = anion_state.z
+
         if salt_cation_charge <= 0:
             raise ValueError(f'salt cation charge must be positive, got {salt_cation_charge=:+.2e}')
         if salt_anion_charge >= 0:
             raise ValueError(f'salt anion charge must be negative, got {salt_anion_charge=:+.2e}')
-        self._check_ion_charge(charge=salt_cation_charge, expected_charge=1, label="salt cation")
-        self._check_ion_charge(charge=salt_anion_charge, expected_charge=-1, label="salt anion")
 
         # Grand-canonical coupling to the reservoir
         self._add_reaction(RE,
@@ -776,6 +789,7 @@ class EspressoSimulation(SimulationEngine):
                         product_coefficients = [ 1, 1 ],
                         default_charges = {salt_cation_es_type: salt_cation_charge,
                                            salt_anion_es_type: salt_anion_charge})
+
         rx_tpl = Reaction(participants=[ReactionParticipant(particle_name=salt_cation_name,
                                                             state_name=cation_state.name,
                                                             coefficient=1),
@@ -788,7 +802,12 @@ class EspressoSimulation(SimulationEngine):
         self.db._register_reaction(rx_tpl)
         return RE
 
-    def setup_grxmc_reactions(self, pH_res, c_salt_res, proton_name, hydroxide_name, salt_cation_name, salt_anion_name, activity_coefficient, exclusion_range=None, use_exclusion_radius_per_type = False):
+    def setup_grxmc_reactions(
+        self, pH_res, c_salt_res, proton_name,
+        hydroxide_name, salt_cation_name, salt_anion_name,
+        activity_coefficient, exclusion_range=None,
+        use_exclusion_radius_per_type = False
+    ):
         """
         Sets up acid/base reactions for acidic/basic monoprotic particles defined in the pyMBE database,
         as well as a grand-canonical coupling to a reservoir of small ions.

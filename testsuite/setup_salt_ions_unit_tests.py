@@ -139,7 +139,7 @@ class Test(ut.TestCase):
                 pmb.delete_instances_in_system(instance_id=id,
                                                 pmb_type="particle")
 
-        # Unit test: test that create_added_salt works for a 1:1 salt (NaCl-like). 
+        # Unit test: test that create_added_salt works for a 1:1 salt (NaCl-like).
         check_salt_concentration(espresso_system=espresso_system,
                                 cation_name="Na",
                                 anion_name="Cl",
