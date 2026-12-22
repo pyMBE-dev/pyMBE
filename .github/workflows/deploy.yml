@@ -32,6 +32,8 @@ jobs:
           run-id: ${{ github.event.workflow_run.id }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
           name: documentation
+      - name: Wait for artifact to become available
+        run: sleep 10
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v5
         with:
