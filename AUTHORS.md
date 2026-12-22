@@ -8,18 +8,19 @@ The following people have contributed to pyMBE (Github username, Name, current a
 - pm-blanco, Pablo M. Blanco (University of Lleida, Spain)
 
 ## Tier-0 Contributors
+- 1234somesh, Somesh Kurahatti (University of Stuttgart, Germany)
+- jorch28, Jordi Sans-Duñó (Freelance, Figaró, Spain)
 - davidbbeyer, David Beyer (University of Stuttgart, Germany)
 - paobtorres, Paola B. Torres (Universidad Tecnológica Nacional, Argentina)
 - pinedaps, Sebastian P. Pineda (University of Lund, Sweden)
-- 1234somesh, Somesh Kurahatti (University of Stuttgart, Germany)
-- jorch28, Jordi Sans-Duñó (Freelance, Figaró, Spain)
 
 ## Tier-1 Contributors
-- TommyTraan, Duy Tommy Tran (Norwegian University of Science and Technology, Norway)
+- russellkajouri, Russell Kajouri (University of Stuttgart, Germany)
 
 # Past Contributors
 - amartise, Albert Martinez-Serra (Royal College of Surgeons, Ireland) 
 - mariusaarsten, Marius Aarsten (Norwegian University of Science and Technology, Norway)
+- TommyTraan, Duy Tommy Tran (Norwegian University of Science and Technology, Norway)
 - Zitzeronion, Stefan Zitz (Research Center Pharmaceutical Engineering, Austria)
 
 # Early testers of the library

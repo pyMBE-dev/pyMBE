@@ -184,7 +184,6 @@ if verbose:
     print(f"The peptide concentration in your system is {calculated_peptide_concentration.to('mol/L')} with {N_peptide_chains} peptides")
     print(f"The ionisable groups in your peptide are {list_ionisable_groups}")
 
-print(pmb.get_reactions_df(),"before the acid-base reaction has been setup")
 cpH = pmb.setup_cpH(counter_ion=cation_name, 
                     constant_pH=pH_value)
 if verbose:

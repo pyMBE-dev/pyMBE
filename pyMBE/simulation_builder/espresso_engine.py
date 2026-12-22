@@ -23,13 +23,14 @@ import warnings
 from  typing import List
 import numpy as np
 import logging
+import math
 from pyMBE.simulation_builder.base_engine import SimulationEngine
 from pyMBE.storage.reactions.reaction import Reaction, ReactionParticipant
 from pyMBE.storage.templates.lj import LJInteractionTemplate
 from pyMBE.storage.pint_quantity import PintQuantity
 
 class EspressoSimulation(SimulationEngine):
-    def __init__(self,box_l,db,espresso_system,units,kT,Kw,seed):
+    def __init__(self,box_l,db,espresso_system,units,kT,Kw,seed,charge_tolerance):
         self.db=db
         self.box_l: List[float]=box_l
         self.espresso_system=espresso_system
@@ -37,18 +38,19 @@ class EspressoSimulation(SimulationEngine):
         self.kT=kT
         self.Kw=Kw
         self.seed=seed
+        self.charge_tolerance=charge_tolerance
 
     def _add_angle(self,particle_id1,particle_id2,particle_id3, angle_inst):
-        """ 
+        """
         Helper function to add angle instances to ESPResSo.
 
         Args:
-            particle_id1 (int): pid of the particle instance 1 that composes the angle 
-            particle_id2 (int): pid of the particle instance 2 that composes the angle 
-            particle_id3 (int): pid of the particle instance 3 that composes the angle 
+            particle_id1 (int): pid of the particle instance 1 that composes the angle
+            particle_id2 (int): pid of the particle instance 2 that composes the angle
+            particle_id3 (int): pid of the particle instance 3 that composes the angle
             angle_inst (pmb.AngleInstance):  dataclass containing information of an angle instance
         """
-        angle_tpl=self.db.get_template(name=angle_inst.name, 
+        angle_tpl=self.db.get_template(name=angle_inst.name,
                                         pmb_type="angle")
         espresso_angle_inst=self._get_angle_instance(angle_template=angle_tpl)
 
@@ -57,17 +59,17 @@ class EspressoSimulation(SimulationEngine):
                                     pmb_type='angle',
                                     attribute='added_to_engine',
                                     value=True)
-        
+
     def _add_bond(self,particle_id1,particle_id2,bond_inst):
         """
         Helper function to add bond instances to ESPResSo.
 
         Args:
-            particle_id1 (int): pid of the particle instance 1 that composes the bond 
+            particle_id1 (int): pid of the particle instance 1 that composes the bond
             particle_id2 (int): pid of the particle instance 2 that composes the bond
             bond_inst (pmb.BondInstance): dataclass containing information of a bond instance
         """
-        bond_tpl=self.db.get_template(name=bond_inst.name, 
+        bond_tpl=self.db.get_template(name=bond_inst.name,
                                         pmb_type="bond")
         espresso_bond_inst=self._get_bond_instance(bond_template=bond_tpl)
         self.espresso_system.part.by_id(particle_id1).add_bond((espresso_bond_inst, particle_id2))
@@ -75,7 +77,7 @@ class EspressoSimulation(SimulationEngine):
                                     pmb_type='bond',
                                     attribute='added_to_engine',
                                     value=True)
-    
+
     def _add_particle(self,particle_id):
         """
         Helper function to add particle instances to ESPResSo
@@ -87,29 +89,64 @@ class EspressoSimulation(SimulationEngine):
                                  instance_id=particle_id)
         part_state = self.db.get_template(pmb_type="particle_state",
                                         name=particle_instance.initial_state)
-        kwargs = dict(id=particle_id, 
-                        pos=particle_instance.position, 
-                        type=part_state.es_type, 
+        kwargs = dict(id=particle_id,
+                        pos=particle_instance.position,
+                        type=part_state.es_type,
                         q=part_state.z,
-                        fix=particle_instance.fix)        
+                        fix=particle_instance.fix)
         self.espresso_system.part.add(**kwargs)
         self.db._update_instance(instance_id=particle_id,
                                     pmb_type='particle',
                                     attribute='added_to_engine',
                                     value=True)
-    
+
+    def _add_reaction(self, RE, **kwargs):
+        """
+        Adds a reaction to an ESPResSo reaction method after checking that it conserves charge.
+
+        Args:
+            RE ('reaction_methods.ReactionAlgorithm'):
+                ESPResSo reaction method the reaction is added to.
+
+            **kwargs:
+                Arguments passed to 'RE.add_reaction()'.
+                e.g. 'reactant_types', 'product_types' and
+                'default_charges'.
+
+        Raises:
+            ValueError: If the total charge of the products differs from that of the reactants.
+        """
+        charges = kwargs["default_charges"]
+        product_types = kwargs.get("product_types", [])
+        reactant_types = kwargs.get("reactant_types", [])
+        product_coefficients = kwargs.get("product_coefficients", [1]*len(product_types))
+        reactant_coefficients = kwargs.get("reactant_coefficients", [1]*len(reactant_types))
+
+        if len(reactant_types) != len(reactant_coefficients) or \
+            len(product_types) != len(product_coefficients):
+            raise ValueError("The number of reaction types and coefficients must be the same.")
+
+        charge_products = math.fsum(nu*charges[t] for t, nu in zip(product_types, product_coefficients))
+        charge_reactants = math.fsum(nu*charges[t] for t, nu in zip(reactant_types, reactant_coefficients))
+        net_charge = charge_products - charge_reactants
+        if abs(net_charge) > self.charge_tolerance:
+            raise ValueError(f"Reaction does not conserve charge: reactant types {reactant_types}, "
+                             f"product types {product_types}, charge difference {net_charge:+.6g}")
+
+        RE.add_reaction(**kwargs)
+
     def _check_bond_inputs(self, bond_type, bond_parameters):
         """
         Checks that the input bond parameters are valid within the current pyMBE implementation.
 
         Args:
-            bond_type ('str'): 
+            bond_type ('str'):
                 label to identify the potential to model the bond.
-            
-            bond_parameters ('dict'): 
+
+            bond_parameters ('dict'):
                 parameters of the potential of the bond.
         """
-        valid_bond_types   = ["harmonic", "FENE"] 
+        valid_bond_types   = ["harmonic", "FENE"]
         if bond_type not in valid_bond_types:
             raise NotImplementedError(f"Bond type '{bond_type}' currently not implemented in pyMBE, accepted types are {valid_bond_types}")
         required_parameters = {"harmonic": ["r_0","k"],
@@ -117,16 +154,37 @@ class EspressoSimulation(SimulationEngine):
         for required_parameter in required_parameters[bond_type]:
             if required_parameter not in bond_parameters.keys():
                 raise ValueError(f"Missing required parameter {required_parameter} for {bond_type} bond")
-    
+
+    def _check_ion_charge(self, charge, expected_charge, label):
+        """
+        Checks that an ion has the charge required by a built-in reaction method.
+
+        Args:
+            charge ('float'):
+                Charge number of the ion.
+
+            expected_charge ('int'):
+                Charge number required by the reaction method, e.g. +1 or -1.
+
+            label ('str'):
+                Name of the ion used in the error message, e.g. "counter ion".
+
+        Raises:
+            ValueError: If 'charge' differs from 'expected_charge'.
+        """
+        if abs(charge - expected_charge) > self.charge_tolerance:
+            raise ValueError(f"{label} charge must be {expected_charge:+d} " +
+                             f"for this reaction method, got {charge:+.2e}.")
+
     def _create_bond_instance(self, bond_type, bond_parameters):
         """
         Creates an ESPResSo bond instance.
 
         Args:
-            bond_type ('str'): 
+            bond_type ('str'):
                 label to identify the potential to model the bond.
 
-            bond_parameters ('dict'): 
+            bond_parameters ('dict'):
                 parameters of the potential of the bond.
 
         Notes:
@@ -137,15 +195,15 @@ class EspressoSimulation(SimulationEngine):
                 using the 'pmb.units' UnitRegistry.
                 - r_0 ('Pint.Quantity')    : Equilibrium bond length. It should have units of length using 
                 the 'pmb.units' UnitRegistry.
-           
+
             For a FENE bond the dictionary must additionally contain:
-                - d_r_max ('Pint.Quantity'): Maximal stretching length for FENE. It should have 
+                - d_r_max ('Pint.Quantity'): Maximal stretching length for FENE. It should have
                 units of length using the 'pmb.units' UnitRegistry. Default 'None'.
 
         Returns:
             ('espressomd.interactions'): instance of an ESPResSo bond object
         """
-        
+
         self._check_bond_inputs(bond_parameters=bond_parameters,
                                 bond_type=bond_type)
         if bond_type == 'harmonic':
@@ -154,9 +212,9 @@ class EspressoSimulation(SimulationEngine):
         elif bond_type == 'FENE':
             bond_instance = espressomd.interactions.FeneBond(k = bond_parameters["k"].m_as("reduced_energy/reduced_length**2"),
                                                             r_0 = bond_parameters["r_0"].m_as("reduced_length"),
-                                                            d_r_max = bond_parameters["d_r_max"].m_as("reduced_length"))    
+                                                            d_r_max = bond_parameters["d_r_max"].m_as("reduced_length"))
         return bond_instance
-    
+
     def _delete_particles(self, particle_ids):
         """
         Remove a list of particles from an ESPResSo simulation system.
@@ -562,7 +620,7 @@ class EspressoSimulation(SimulationEngine):
                 r_cut = params['r_cut']
             else:
                 r_cut = 3*KAPPA.to('reduced_length').magnitude
-                
+
             coulomb = espressomd.electrostatics.DH(prefactor = COULOMB_PREFACTOR.m_as("reduced_length * reduced_energy"), 
                                                 kappa = (1./KAPPA).to('1/ reduced_length').magnitude, 
                                                 r_cut = r_cut)
@@ -572,23 +630,23 @@ class EspressoSimulation(SimulationEngine):
     def setup_cpH (self, counter_ion, constant_pH, exclusion_range=None, use_exclusion_radius_per_type = False):
         """
         Sets up the Acid/Base reactions for acidic/basic particles defined in the pyMBE database
-        to be sampled in the constant pH ensemble. 
+        to be sampled in the constant pH ensemble.
 
         Args:
-            counter_ion ('str'): 
+            counter_ion ('str'):
                 'name' of the counter_ion 'particle'.
 
-            constant_pH ('float'): 
+            constant_pH ('float'):
                 pH-value.
 
-            exclusion_range ('pint.Quantity', optional): 
+            exclusion_range ('pint.Quantity', optional):
                 Below this value, no particles will be inserted.
 
-            use_exclusion_radius_per_type ('bool', optional): 
+            use_exclusion_radius_per_type ('bool', optional):
                 Controls if one exclusion_radius for each espresso_type is used. Defaults to 'False'.
 
         Returns:
-            ('reaction_methods.ConstantpHEnsemble'): 
+            ('reaction_methods.ConstantpHEnsemble'):
                 Instance of a reaction_methods.ConstantpHEnsemble object from the espressomd library.
         """
         from espressomd import reaction_methods
@@ -602,8 +660,8 @@ class EspressoSimulation(SimulationEngine):
         if espressomd.version.version() >= (5, 1, 0):
             kwargs["system"] = self.espresso_system
         RE = reaction_methods.ConstantpHEnsemble(kT=self.kT.to('reduced_energy').magnitude,
-                                                exclusion_range=exclusion_range, 
-                                                seed=self.seed, 
+                                                exclusion_range=exclusion_range,
+                                                seed=self.seed,
                                                 constant_pH=constant_pH,
                                                 exclusion_radius_per_type = exclusion_radius_per_type,
                                                 **kwargs)
@@ -611,6 +669,9 @@ class EspressoSimulation(SimulationEngine):
                                              pmb_type="particle")
         conterion_state = self.db.get_template(name=conterion_tpl.initial_state,
                                                pmb_type="particle_state")
+        self._check_ion_charge(charge=conterion_state.z,
+                               expected_charge=1,
+                               label="counter ion")
         for reaction in self.db.get_reactions():
             if reaction.reaction_type not in ["monoprotic_acid", "monoprotic_base"]:
                 continue
@@ -633,40 +694,52 @@ class EspressoSimulation(SimulationEngine):
                                          state_name=conterion_tpl.initial_state,
                                          coefficient=1)
             gamma=10**-reaction.pK
-            RE.add_reaction(gamma=gamma,
+            self._add_reaction(RE,
+                            gamma=gamma,
                             reactant_types=reactant_types,
                             product_types=product_types,
                             default_charges=default_charges)
             reaction.add_simulation_method(simulation_method="cpH")
         return RE
-    
-    def setup_gcmc(self, c_salt_res, salt_cation_name, salt_anion_name, activity_coefficient, exclusion_range=None, use_exclusion_radius_per_type = False):
+
+    def setup_gcmc(self, c_salt_res, salt_cation_name, salt_anion_name,
+                   activity_coefficient, exclusion_range=None,
+                   use_exclusion_radius_per_type = False):
         """
         Sets up grand-canonical coupling to a reservoir of salt.
         For reactive systems coupled to a reservoir, the grand-reaction method has to be used instead.
 
         Args:
-            c_salt_res ('pint.Quantity'): 
+            c_salt_res ('pint.Quantity'):
                 Concentration of monovalent salt (e.g. NaCl) in the reservoir.
 
-            salt_cation_name ('str'): 
+            salt_cation_name ('str'):
                 Name of the salt cation (e.g. Na+) particle.
 
-            salt_anion_name ('str'): 
+            salt_anion_name ('str'):
                 Name of the salt anion (e.g. Cl-) particle.
 
-            activity_coefficient ('callable'): 
-                A function that calculates the activity coefficient of an ion pair as a function of the ionic strength.
+            activity_coefficient ('callable'):
+                A function that calculates the activity coefficient of
+                an ion pair as a function of the ionic strength.
 
-            exclusion_range('pint.Quantity', optional): 
-                For distances shorter than this value, no particles will be inserted.
+            exclusion_range('pint.Quantity', optional):
+                For distances shorter than this value,
+                no particles will be inserted.
 
-            use_exclusion_radius_per_type('bool',optional): 
-                Controls if one exclusion_radius for each espresso_type is used. Defaults to 'False'.
+            use_exclusion_radius_per_type('bool',optional):
+                Controls if one exclusion_radius for each espresso_type
+                is used. Defaults to 'False'.
 
         Returns:
-            ('reaction_methods.ReactionEnsemble'): 
-                Instance of a reaction_methods.ReactionEnsemble object from the espressomd library.
+            ('reaction_methods.ReactionEnsemble'):
+                Instance of a reaction_methods.ReactionEnsemble
+                object from the espressomd library.
+
+        Notes:
+            This method supports charge-neutral 1:1 salts with integer or
+            fractional ionic charges, provided that the cation and anion have
+            equal charge magnitudes and opposite signs.
         """
         from espressomd import reaction_methods
         if exclusion_range is None:
@@ -678,11 +751,14 @@ class EspressoSimulation(SimulationEngine):
         kwargs = {}
         if espressomd.version.version() >= (5, 1, 0):
             kwargs["system"] = self.espresso_system
-        RE = reaction_methods.ReactionEnsemble(kT=self.kT.to('reduced_energy').magnitude,
-                                               exclusion_range=exclusion_range, 
-                                               seed=self.seed, 
-                                               exclusion_radius_per_type = exclusion_radius_per_type,
-                                               **kwargs)
+
+        RE = reaction_methods.ReactionEnsemble(
+                kT=self.kT.to('reduced_energy').magnitude,
+                exclusion_range=exclusion_range, seed=self.seed,
+                exclusion_radius_per_type = exclusion_radius_per_type,
+                **kwargs
+            )
+
         # Determine the concentrations of the various species in the reservoir and the equilibrium constants
         determined_activity_coefficient = activity_coefficient(c_salt_res)
         K_salt = (c_salt_res.to('1/(N_A * reduced_length**3)')**2) * determined_activity_coefficient
@@ -695,21 +771,25 @@ class EspressoSimulation(SimulationEngine):
         anion_state = self.db.get_template(pmb_type="particle_state",
                                             name=anion_tpl.initial_state)
         salt_cation_es_type = cation_state.es_type
-        salt_anion_es_type = anion_state.es_type     
+        salt_anion_es_type = anion_state.es_type
         salt_cation_charge = cation_state.z
         salt_anion_charge = anion_state.z
+
         if salt_cation_charge <= 0:
             raise ValueError(f'salt cation charge must be positive, got {salt_cation_charge=:+.2e}')
         if salt_anion_charge >= 0:
             raise ValueError(f'salt anion charge must be negative, got {salt_anion_charge=:+.2e}')
+
         # Grand-canonical coupling to the reservoir
-        RE.add_reaction(gamma = K_salt.magnitude,
+        self._add_reaction(RE,
+                        gamma = K_salt.magnitude,
                         reactant_types = [],
                         reactant_coefficients = [],
                         product_types = [ salt_cation_es_type, salt_anion_es_type ],
                         product_coefficients = [ 1, 1 ],
-                        default_charges = {salt_cation_es_type: salt_cation_charge, 
+                        default_charges = {salt_cation_es_type: salt_cation_charge,
                                            salt_anion_es_type: salt_anion_charge})
+
         rx_tpl = Reaction(participants=[ReactionParticipant(particle_name=salt_cation_name,
                                                             state_name=cation_state.name,
                                                             coefficient=1),
@@ -721,47 +801,52 @@ class EspressoSimulation(SimulationEngine):
                            simulation_method="GCMC")
         self.db._register_reaction(rx_tpl)
         return RE
-    
-    def setup_grxmc_reactions(self, pH_res, c_salt_res, proton_name, hydroxide_name, salt_cation_name, salt_anion_name, activity_coefficient, exclusion_range=None, use_exclusion_radius_per_type = False):
+
+    def setup_grxmc_reactions(
+        self, pH_res, c_salt_res, proton_name,
+        hydroxide_name, salt_cation_name, salt_anion_name,
+        activity_coefficient, exclusion_range=None,
+        use_exclusion_radius_per_type = False
+    ):
         """
-        Sets up acid/base reactions for acidic/basic monoprotic particles defined in the pyMBE database, 
-        as well as a grand-canonical coupling to a reservoir of small ions. 
-        
+        Sets up acid/base reactions for acidic/basic monoprotic particles defined in the pyMBE database,
+        as well as a grand-canonical coupling to a reservoir of small ions.
+
         Args:
-            pH_res ('float'): 
+            pH_res ('float'):
                 pH-value in the reservoir.
 
-            c_salt_res ('pint.Quantity'): 
+            c_salt_res ('pint.Quantity'):
                 Concentration of monovalent salt (e.g. NaCl) in the reservoir.
 
-            proton_name ('str'): 
+            proton_name ('str'):
                 Name of the proton (H+) particle.
 
-            hydroxide_name ('str'): 
+            hydroxide_name ('str'):
                 Name of the hydroxide (OH-) particle.
 
-            salt_cation_name ('str'): 
+            salt_cation_name ('str'):
                 Name of the salt cation (e.g. Na+) particle.
 
-            salt_anion_name ('str'): 
+            salt_anion_name ('str'):
                 Name of the salt anion (e.g. Cl-) particle.
 
-            activity_coefficient ('callable'): 
+            activity_coefficient ('callable'):
                 A function that calculates the activity coefficient of an ion pair as a function of the ionic strength.
 
-            exclusion_range('pint.Quantity', optional): 
+            exclusion_range('pint.Quantity', optional):
                 For distances shorter than this value, no particles will be inserted.
 
-            use_exclusion_radius_per_type('bool', optional): 
+            use_exclusion_radius_per_type('bool', optional):
                 Controls if one exclusion_radius for each espresso_type is used. Defaults to 'False'.
 
         Returns:
             'tuple(reaction_methods.ReactionEnsemble,pint.Quantity)':
 
-                'reaction_methods.ReactionEnsemble':  
+                'reaction_methods.ReactionEnsemble':
                     espressomd reaction_methods object with all reactions necesary to run the GRxMC ensamble.
-                
-                'pint.Quantity': 
+
+                'pint.Quantity':
                     Ionic strength of the reservoir (useful for calculating partition coefficients).
 
         Notess:
@@ -780,8 +865,8 @@ class EspressoSimulation(SimulationEngine):
         if espressomd.version.version() >= (5, 1, 0):
             kwargs["system"] = self.espresso_system
         RE = reaction_methods.ReactionEnsemble(kT=self.kT.to('reduced_energy').magnitude,
-                                               exclusion_range=exclusion_range, 
-                                               seed=self.seed, 
+                                               exclusion_range=exclusion_range,
+                                               seed=self.seed,
                                                exclusion_radius_per_type = exclusion_radius_per_type,
                                                **kwargs)
         # Determine the concentrations of the various species in the reservoir and the equilibrium constants
@@ -812,9 +897,9 @@ class EspressoSimulation(SimulationEngine):
         salt_cation_es_type = cation_state.es_type
         salt_anion_es_type = anion_state.es_type
         proton_charge = proton_state.z
-        hydroxide_charge = hydroxide_state.z          
+        hydroxide_charge = hydroxide_state.z
         salt_cation_charge = cation_state.z
-        salt_anion_charge = anion_state.z      
+        salt_anion_charge = anion_state.z
         if proton_charge <= 0:
             raise ValueError(f'proton charge must be positive, got {proton_charge=:+.2e}')
         if salt_cation_charge <= 0:
@@ -823,14 +908,19 @@ class EspressoSimulation(SimulationEngine):
             raise ValueError(f'hydroxide charge must be negative, got {hydroxide_charge=:+.2e}')
         if salt_anion_charge >= 0:
             raise ValueError(f'salt anion charge must be negative, got {salt_anion_charge=:+.2e}')
+        self._check_ion_charge(charge=proton_charge, expected_charge=1, label="proton")
+        self._check_ion_charge(charge=hydroxide_charge, expected_charge=-1, label="hydroxide")
+        self._check_ion_charge(charge=salt_cation_charge, expected_charge=1, label="salt cation")
+        self._check_ion_charge(charge=salt_anion_charge, expected_charge=-1, label="salt anion")
         # Grand-canonical coupling to the reservoir
         # 0 = H+ + OH-
-        RE.add_reaction(gamma = K_W.magnitude,
+        self._add_reaction(RE,
+                        gamma = K_W.magnitude,
                         reactant_types = [],
                         reactant_coefficients = [],
                         product_types = [ proton_es_type, hydroxide_es_type ],
                         product_coefficients = [ 1, 1 ],
-                        default_charges = {proton_es_type: proton_charge, 
+                        default_charges = {proton_es_type: proton_charge,
                                            hydroxide_es_type: hydroxide_charge})
         rx_tpl = Reaction(participants=[ReactionParticipant(particle_name=proton_name,
                                                             state_name=proton_state.name,
@@ -843,12 +933,13 @@ class EspressoSimulation(SimulationEngine):
                            simulation_method="GRxMC")
         self.db._register_reaction(rx_tpl)
         # 0 = Na+ + Cl-
-        RE.add_reaction(gamma = K_NACL.magnitude,
+        self._add_reaction(RE,
+                        gamma = K_NACL.magnitude,
                         reactant_types = [],
                         reactant_coefficients = [],
                         product_types = [ salt_cation_es_type, salt_anion_es_type ],
                         product_coefficients = [ 1, 1 ],
-                        default_charges = {salt_cation_es_type: salt_cation_charge, 
+                        default_charges = {salt_cation_es_type: salt_cation_charge,
                                         salt_anion_es_type: salt_anion_charge})
         rx_tpl = Reaction(participants=[ReactionParticipant(particle_name=salt_cation_name,
                                                             state_name=cation_state.name,
@@ -861,12 +952,13 @@ class EspressoSimulation(SimulationEngine):
                            simulation_method="GRxMC")
         self.db._register_reaction(rx_tpl)
         # 0 = Na+ + OH-
-        RE.add_reaction(gamma = (K_NACL * K_W / K_HCL).magnitude,
+        self._add_reaction(RE,
+                        gamma = (K_NACL * K_W / K_HCL).magnitude,
                         reactant_types = [],
                         reactant_coefficients = [],
                         product_types = [ salt_cation_es_type, hydroxide_es_type ],
                         product_coefficients = [ 1, 1 ],
-                        default_charges = {salt_cation_es_type: salt_cation_charge, 
+                        default_charges = {salt_cation_es_type: salt_cation_charge,
                                            hydroxide_es_type: hydroxide_charge})
         rx_tpl = Reaction(participants=[ReactionParticipant(particle_name=salt_cation_name,
                                                             state_name=cation_state.name,
@@ -879,12 +971,13 @@ class EspressoSimulation(SimulationEngine):
                            simulation_method="GRxMC")
         self.db._register_reaction(rx_tpl)
         # 0 = H+ + Cl-
-        RE.add_reaction(gamma = K_HCL.magnitude,
+        self._add_reaction(RE,
+                        gamma = K_HCL.magnitude,
                         reactant_types = [],
                         reactant_coefficients = [],
                         product_types = [ proton_es_type, salt_anion_es_type ],
                         product_coefficients = [ 1, 1 ],
-                        default_charges = {proton_es_type: proton_charge, 
+                        default_charges = {proton_es_type: proton_charge,
                                            salt_anion_es_type: salt_anion_charge})
         rx_tpl = Reaction(participants=[ReactionParticipant(particle_name=proton_name,
                                                             state_name=proton_state.name,
@@ -898,12 +991,13 @@ class EspressoSimulation(SimulationEngine):
         self.db._register_reaction(rx_tpl)
         # Annealing moves to ensure sufficient sampling
         # Cation annealing H+ = Na+
-        RE.add_reaction(gamma = (K_NACL / K_HCL).magnitude,
+        self._add_reaction(RE,
+                        gamma = (K_NACL / K_HCL).magnitude,
                         reactant_types = [proton_es_type],
                         reactant_coefficients = [ 1 ],
                         product_types = [ salt_cation_es_type ],
                         product_coefficients = [ 1 ],
-                        default_charges = {proton_es_type: proton_charge, 
+                        default_charges = {proton_es_type: proton_charge,
                                            salt_cation_es_type: salt_cation_charge})
         rx_tpl = Reaction(participants=[ReactionParticipant(particle_name=proton_name,
                                                             state_name=proton_state.name,
@@ -915,13 +1009,14 @@ class EspressoSimulation(SimulationEngine):
                            reaction_type="particle replacement",
                            simulation_method="GRxMC")
         self.db._register_reaction(rx_tpl)
-        # Anion annealing OH- = Cl- 
-        RE.add_reaction(gamma = (K_HCL / K_W).magnitude,
+        # Anion annealing OH- = Cl-
+        self._add_reaction(RE,
+                        gamma = (K_HCL / K_W).magnitude,
                         reactant_types = [hydroxide_es_type],
                         reactant_coefficients = [ 1 ],
                         product_types = [ salt_anion_es_type ],
                         product_coefficients = [ 1 ],
-            default_charges = {hydroxide_es_type: hydroxide_charge, 
+            default_charges = {hydroxide_es_type: hydroxide_charge,
                                salt_anion_es_type: salt_anion_charge})
         rx_tpl = Reaction(participants=[ReactionParticipant(particle_name=hydroxide_name,
                                                             state_name=hydroxide_state.name,
@@ -954,7 +1049,8 @@ class EspressoSimulation(SimulationEngine):
 
             Ka = (10**-reaction.pK * self.units.mol/self.units.l).to('1/(N_A * reduced_length**3)')
             # Reaction in terms of proton: HA = A + H+
-            RE.add_reaction(gamma=Ka.magnitude,
+            self._add_reaction(RE,
+                            gamma=Ka.magnitude,
                             reactant_types=reactant_types,
                             reactant_coefficients=[1],
                             product_types=product_types+[proton_es_type],
@@ -965,7 +1061,8 @@ class EspressoSimulation(SimulationEngine):
                                      coefficient=1)
             reaction.add_simulation_method("GRxMC")
             # Reaction in terms of salt cation: HA = A + Na+
-            RE.add_reaction(gamma=(Ka * K_NACL / K_HCL).magnitude,
+            self._add_reaction(RE,
+                            gamma=(Ka * K_NACL / K_HCL).magnitude,
                             reactant_types=reactant_types,
                             reactant_coefficients=[1],
                             product_types=product_types+[salt_cation_es_type],
@@ -985,7 +1082,8 @@ class EspressoSimulation(SimulationEngine):
                               simulation_method="GRxMC")
             self.db._register_reaction(rx_tpl)
             # Reaction in terms of hydroxide: OH- + HA = A
-            RE.add_reaction(gamma=(Ka / K_W).magnitude,
+            self._add_reaction(RE,
+                            gamma=(Ka / K_W).magnitude,
                             reactant_types=reactant_types+[hydroxide_es_type],
                             reactant_coefficients=[1, 1],
                             product_types=product_types,
@@ -1005,7 +1103,8 @@ class EspressoSimulation(SimulationEngine):
                               simulation_method="GRxMC")
             self.db._register_reaction(rx_tpl)
             # Reaction in terms of salt anion: Cl- + HA = A
-            RE.add_reaction(gamma=(Ka / K_HCL).magnitude,
+            self._add_reaction(RE,
+                            gamma=(Ka / K_HCL).magnitude,
                             reactant_types=reactant_types+[salt_anion_es_type],
                             reactant_coefficients=[1, 1],
                             product_types=product_types,
@@ -1025,41 +1124,41 @@ class EspressoSimulation(SimulationEngine):
                               simulation_method="GRxMC")
             self.db._register_reaction(rx_tpl)
         return RE, ionic_strength_res
-    
+
     def setup_grxmc_unified(self, pH_res, c_salt_res, cation_name, anion_name, activity_coefficient, exclusion_range=None, use_exclusion_radius_per_type = False):
         """
         Sets up acid/base reactions for acidic/basic 'particles' defined in the pyMBE database, as well as a grand-canonical coupling to a 
         reservoir of small ions using a unified formulation for small ions.
 
         Args:
-            pH_res ('float'): 
+            pH_res ('float'):
                 pH-value in the reservoir.
 
-            c_salt_res ('pint.Quantity'): 
+            c_salt_res ('pint.Quantity'):
                 Concentration of monovalent salt (e.g. NaCl) in the reservoir.
 
-            cation_name ('str'): 
+            cation_name ('str'):
                 Name of the cationic particle.
 
-            anion_name ('str'): 
+            anion_name ('str'):
                 Name of the anionic particle.
 
-            activity_coefficient ('callable'): 
+            activity_coefficient ('callable'):
                 A function that calculates the activity coefficient of an ion pair as a function of the ionic strength.
 
-            exclusion_range('pint.Quantity', optional): 
+            exclusion_range('pint.Quantity', optional):
                 Below this value, no particles will be inserted.
-            
-            use_exclusion_radius_per_type('bool', optional): 
+
+            use_exclusion_radius_per_type('bool', optional):
                 Controls if one exclusion_radius per each espresso_type. Defaults to 'False'.
 
         Returns:
             'tuple(reaction_methods.ReactionEnsemble,pint.Quantity)':
 
-                'reaction_methods.ReactionEnsemble':  
+                'reaction_methods.ReactionEnsemble':
                     espressomd reaction_methods object with all reactions necesary to run the GRxMC ensamble.
-                
-                'pint.Quantity': 
+
+                'pint.Quantity':
                     Ionic strength of the reservoir (useful for calculating partition coefficients).
 
         Notes:
@@ -1080,8 +1179,8 @@ class EspressoSimulation(SimulationEngine):
         if espressomd.version.version() >= (5, 1, 0):
             kwargs["system"] = self.espresso_system
         RE = reaction_methods.ReactionEnsemble(kT=self.kT.to('reduced_energy').magnitude,
-                                               exclusion_range=exclusion_range, 
-                                               seed=self.seed, 
+                                               exclusion_range=exclusion_range,
+                                               seed=self.seed,
                                                exclusion_radius_per_type = exclusion_radius_per_type,
                                                **kwargs)
         # Determine the concentrations of the various species in the reservoir and the equilibrium constants
@@ -1101,20 +1200,23 @@ class EspressoSimulation(SimulationEngine):
         anion_state = self.db.get_template(pmb_type="particle_state",
                                             name=anion_tpl.initial_state)
         cation_es_type = cation_state.es_type
-        anion_es_type = anion_state.es_type     
+        anion_es_type = anion_state.es_type
         cation_charge = cation_state.z
         anion_charge = anion_state.z
         if cation_charge <= 0:
             raise ValueError(f'cation charge must be positive, got {cation_charge=:+.2e}')
         if anion_charge >= 0:
             raise ValueError(f'anion charge must be negative, got {anion_charge=:+.2e}')
+        self._check_ion_charge(charge=cation_charge, expected_charge=1, label="cation")
+        self._check_ion_charge(charge=anion_charge, expected_charge=-1, label="anion")
         # Coupling to the reservoir: 0 = X+ + X-
-        RE.add_reaction(gamma = K_XX.magnitude,
+        self._add_reaction(RE,
+                        gamma = K_XX.magnitude,
                         reactant_types = [],
                         reactant_coefficients = [],
                         product_types = [ cation_es_type, anion_es_type ],
                         product_coefficients = [ 1, 1 ],
-                        default_charges = {cation_es_type: cation_charge, 
+                        default_charges = {cation_es_type: cation_charge,
                                            anion_es_type: anion_charge})
         rx_tpl = Reaction(participants=[ReactionParticipant(particle_name=cation_name,
                                                             state_name=cation_state.name,
@@ -1148,7 +1250,8 @@ class EspressoSimulation(SimulationEngine):
             Ka = (10**-reaction.pK * self.units.mol/self.units.l).to('1/(N_A * reduced_length**3)')
             gamma_K_AX = Ka.to('1/(N_A * reduced_length**3)').magnitude * a_cation / a_hydrogen
             # Reaction in terms of small cation: HA = A + X+
-            RE.add_reaction(gamma=gamma_K_AX.magnitude,
+            self._add_reaction(RE,
+                            gamma=gamma_K_AX.magnitude,
                             reactant_types=reactant_types,
                             reactant_coefficients=[1],
                             product_types=product_types+[cation_es_type],
@@ -1159,7 +1262,8 @@ class EspressoSimulation(SimulationEngine):
                                      coefficient=1)
             reaction.add_simulation_method("GRxMC")
             # Reaction in terms of small anion: X- + HA = A
-            RE.add_reaction(gamma=gamma_K_AX.magnitude / K_XX.magnitude,
+            self._add_reaction(RE,
+                            gamma=gamma_K_AX.magnitude / K_XX.magnitude,
                             reactant_types=reactant_types+[anion_es_type],
                             reactant_coefficients=[1, 1],
                             product_types=product_types,
@@ -1179,7 +1283,7 @@ class EspressoSimulation(SimulationEngine):
                               simulation_method="GRxMC")
             self.db._register_reaction(rx_tpl)
         return RE, ionic_strength_res
-    
+
     def setup_langevin_dynamics(self, kT, seed,time_step=1e-2, gamma=1, tune_skin=True, min_skin=1, max_skin=None, tolerance=1e-3, int_steps=200, adjust_max_skin=True):
         """
         Sets up Langevin Dynamics for an ESPResSo simulation system.
